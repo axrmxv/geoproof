@@ -1,0 +1,207 @@
+# GeoProof MVP v3
+
+**GeoProof** — статическое PWA-приложение для локальной фотофиксации на телефоне (Android Chrome и iPhone Safari) с нанесением времени устройства, смещения UTC, координат, погрешности и (опционально) адреса непосредственно в пиксели итогового JPEG.
+
+## Границы MVP и важные ограничения
+
+- **Один статический сайт** в корне выделенного HTTPS-домена. Доставка — через Docker Compose и Nginx.
+- **Локальная обработка и хранение**: камера, фиксация времени и геолокации, отрисовка штампа (JPEG `0.92`, длинная сторона до `2560 px` без увеличения) и внутренняя галерея в IndexedDB (`geoproof`) работают на устройстве.
+- **Чего нет в MVP**: прикладного backend, серверной БД, регистрации, облачной синхронизации, Capacitor, сборок APK/IPA, сторонней аналитики и внешних шрифтов.
+- **Приватность**: фотографии никогда не отправляются на сервер. Единственный опциональный внешний запрос — прямое обратное геокодирование координат через Geoapify Free при явном согласии пользователя и наличии браузерного ключа.
+- **Экспорт только по действию пользователя**: после спуска готовый JPEG автоматически сохраняется во внутреннюю галерею GeoProof. Сохранение в системные «Фото» или загрузки требует явного действия пользователя через «Поделиться / Сохранить» или ручную загрузку. Закрытие системного меню само по себе не подтверждает запись в системную галерею.
+- **Локальность истории**: снимки привязаны к устройству, профилю браузера, контексту запуска (обычная вкладка или иконка на экране Домой) и `origin` (схема, домен, порт). Синхронизация между вкладкой и установленной PWA не гарантируется.
+- **Оговорка о достоверности**: показания часов и геопозиции устройства сами по себе **не гарантируют подлинность события**.
+
+## Зафиксированный стек и требования
+
+- **Фронтенд и PWA**: React `19.1.0`, TypeScript `5.8.3` (`strict`), Vite `6.3.5`, CSS Modules, `vite-plugin-pwa` `1.0.0` (Workbox, `workbox-window` `7.3.0`), IndexedDB через `idb` `8.0.3`.
+- **Качество и тесты**: ESLint `9.28.0`, Vitest `3.2.2`, React Testing Library `16.3.0`, Playwright `1.52.0`.
+- **Среда разработки и сборки**: Node.js LTS (`>= 22.0.0`) и `npm` с зафиксированным `package-lock.json`. Node.js используется **только** при разработке и сборке; финальный контейнер содержит только `nginx:1.27-alpine` и собранную статику.
+- **Эксплуатация**: Docker Engine и Docker Compose v2, внешний HTTPS reverse proxy с доверенным TLS-сертификатом.
+
+## Локальный запуск и воспроизводимые команды
+
+Установите зависимости строго по lock-файлу:
+
+```bash
+npm ci
+```
+
+Основные команды разработки и проверки:
+
+| Команда | Назначение |
+|---|---|
+| `npm run dev` | Запуск локального dev-сервера Vite (`http://localhost:5173`) |
+| `npm run lint` | Проверка кода ESLint |
+| `npm run typecheck` | Проверка типов TypeScript (`tsc -b --noEmit`) |
+| `npm run test` | Модульные и интеграционные тесты (Vitest + React Testing Library) |
+| `npm run build` | Проверка типов и production-сборка в `dist/` |
+| `npm run preview` | Локальный просмотр собранного `dist/` на `http://127.0.0.1:4173` |
+| `npm run test:e2e` | Сквозные тесты Playwright на production-сборке |
+| `npm run check` | Полная локальная проверка: `lint` + `typecheck` + `test` + `build` |
+
+При первом запуске Playwright на чистой машине установите браузеры:
+
+```bash
+npx playwright install chromium webkit
+```
+
+> `http://localhost` и `http://127.0.0.1` считаются безопасным контекстом для локальной отладки в браузере на компьютере. Для испытаний на реальных Android и iPhone требуется доверенный HTTPS-домен.
+
+## Опциональное определение адреса (Geoapify Free)
+
+По умолчанию определение адреса **выключено** на уровне интерфейса и хранится локально. Отключение адреса не отключает локальные координаты.
+
+### Полностью локальная сборка (без ключа)
+
+Оставьте `VITE_GEOAPIFY_API_KEY` пустым (поведение по умолчанию, см. [`.env.example`](.env.example)):
+
+- Переключатель «Определять адрес» в приложении отключён с понятным пояснением.
+- В заголовке `Content-Security-Policy` директива `connect-src` содержит только `'self'` (домен `https://api.geoapify.com` не разрешён).
+- Никаких внешних сетевых запросов приложение не выполняет.
+
+### Сборка с браузерным ключом Geoapify
+
+Параметр `VITE_GEOAPIFY_API_KEY` встраивается Vite в клиентский JavaScript и **виден любому пользователю в браузере**.
+
+1. **Никогда не добавляйте реальные ключи в Git** и не используйте секретные/серверные ключи. Локальные файлы `.env`, `.env.local`, `.env.*.local` исключены через `.gitignore` и `.dockerignore`.
+2. Создайте в личном кабинете Geoapify **отдельный браузерный ключ** тарифа Geoapify Free.
+3. Ограничьте ключ по **HTTP Referer / Origin** вашего рабочего HTTPS-домена (например, `https://geoproof.example.com/*`). Заголовок `Referrer-Policy: strict-origin-when-cross-origin` в конфигурации Nginx специально выбран для совместимости с этим ограничением.
+4. Настройте контроль расхода и лимитов в кабинете Geoapify и проверьте CORS-ответы со своего рабочего HTTPS-домена на тестовых координатах.
+5. При передаче непустого `VITE_GEOAPIFY_API_KEY` на этапе сборки Docker в `Content-Security-Policy` автоматически добавляется `https://api.geoapify.com` в `connect-src`. Сам ключ в конфигурацию Nginx не записывается и в логи сборки не выводится.
+6. При полученном адресе на JPEG наносится краткая подпись источников (`© OpenStreetMap contributors · Geoapify`), а в карточке снимка и в настройках отображаются ссылки на условия OpenStreetMap и Geoapify. При сбое сети, таймауте (> 2 с), `429`, `5xx`, ошибке CORS или восстановлении черновика кадр сохраняется локально с отметкой «Адрес недоступен» без повторных запросов.
+
+> **Обязательно до выпуска режима с адресами**: сверьте актуальные условия [Geoapify Terms](https://www.geoapify.com/terms-and-conditions/), [тариф Geoapify](https://www.geoapify.com/pricing/) и [правила атрибуции OpenStreetMap](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines) применительно к отдельно распространяемым файлам JPEG. При отсутствии подтверждения выпускайте полностью локальную сборку без ключа.
+
+## Установка PWA на телефоны
+
+Рекомендуется установить GeoProof на экран Домой и запускать с иконки до первой рабочей съёмки. Если ссылка открылась во встроенном браузере мессенджера, сначала откройте её в Chrome (Android) или Safari (iPhone).
+
+### Android (Google Chrome)
+
+1. Откройте HTTPS-адрес GeoProof в Google Chrome.
+2. Нажмите меню **`⋮`** → **«Установить и создать ярлык»** (*Install and create shortcut*) → **«Установить»** (*Install*).
+3. Запустите GeoProof с появившейся иконки.
+
+> Пункт **«Создать ярлык»** (*Create shortcut*) — отдельный вариант, который может открывать обычную вкладку браузера вместо автономного окна PWA.
+
+### iPhone (Safari)
+
+1. Откройте HTTPS-адрес GeoProof в Safari.
+2. Нажмите **«Поделиться»** → **«На экран Домой»** (*Add to Home Screen*).
+3. Убедитесь, что включён переключатель **«Открывать как веб-приложение»** (если отображается в вашей версии iOS).
+4. Нажмите **«Добавить»** и запускайте GeoProof с иконки на экране Домой.
+
+> **Изоляция истории на iPhone**: хранилище обычной вкладки Safari и приложения с экрана Домой может быть раздельным. Выгрузите важные снимки перед сменой способа запуска и регулярно сохраняйте критичные кадры во внешнее хранилище — очистка данных сайта или удаление приложения удаляют локальную историю.
+
+## Развёртывание через Docker Compose
+
+В репозитории подготовлены:
+
+- [`Dockerfile`](Dockerfile) — многоэтапная сборка (`node:22-alpine` → `nginx:1.27-alpine`) с проверкой `nginx -t` и `HEALTHCHECK` на `/manifest.webmanifest`.
+- [`compose.yaml`](compose.yaml) — сервис `geoproof` с `read_only: true`, `tmpfs` (`/var/cache/nginx`, `/var/run`, `/tmp`), `security_opt: [no-new-privileges:true]` и привязкой только к `127.0.0.1:${GEOPROOF_PORT:-8080}:80`.
+- [`deploy/nginx.conf.template`](deploy/nginx.conf.template), [`deploy/security-headers.conf`](deploy/security-headers.conf), [`deploy/mime-manifest.types`](deploy/mime-manifest.types) — статика, MIME манифеста, политики кеширования, строгий 404 для отсутствующих ассетов и заголовки безопасности.
+- [`deploy/nginx-tls.example.conf`](deploy/nginx-tls.example.conf) — шаблон внешнего HTTPS reverse proxy с Let's Encrypt.
+
+### Сборка и запуск контейнера
+
+Локальный режим без ключа Geoapify:
+
+```bash
+GEOPROOF_IMAGE_TAG=v0.1.0 VITE_APP_BUILD=v0.1.0 docker compose build
+GEOPROOF_IMAGE_TAG=v0.1.0 docker compose up -d
+```
+
+Режим с публичным браузерным ключом Geoapify (передайте через локальный `.env` вне Git или переменные окружения сеанса):
+
+```bash
+export VITE_GEOAPIFY_API_KEY="ваш-публичный-браузерный-ключ"
+GEOPROOF_IMAGE_TAG=v0.1.0 VITE_APP_BUILD=v0.1.0 docker compose build
+GEOPROOF_IMAGE_TAG=v0.1.0 docker compose up -d
+```
+
+Порт на хосте можно изменить переменной `GEOPROOF_PORT` (по умолчанию `8080`, привязка строго к `127.0.0.1`).
+
+### Вариант 1: за существующим HTTPS reverse proxy (Nginx / Caddy / Traefik)
+
+Контейнер GeoProof не публикует порт наружу — он слушает только `127.0.0.1:8080`. Настройте ваш действующий HTTPS reverse proxy для выделенного домена в корне `/` на upstream `http://127.0.0.1:8080`:
+
+- Передавайте `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`.
+- **Не дублируйте и не перезаписывайте** заголовки `Content-Security-Policy`, `Permissions-Policy`, `Referrer-Policy`, `X-Content-Type-Options` и `Cache-Control`, которые уже отдаёт контейнер.
+- **Не добавляйте** `Clear-Site-Data`.
+- **Не подменяйте** ответы `404` для `/assets/*` и статических файлов страницей `index.html`.
+
+### Вариант 2: отдельный домен с доверенным TLS (Let's Encrypt / certbot)
+
+1. Настройте DNS-записи `A` (и `AAAA` при наличии IPv6) выделенного домена (например, `geoproof.example.com`) на IP-адрес сервера.
+2. Установите Nginx и `certbot` на хосте, подготовьте каталог `/var/www/certbot` для HTTP-01 проверки.
+3. Получите доверенный сертификат Let's Encrypt (например, через webroot или standalone до запуска HTTPS-блока):
+
+   ```bash
+   sudo certbot certonly --webroot -w /var/www/certbot -d geoproof.example.com
+   ```
+
+4. Скопируйте [`deploy/nginx-tls.example.conf`](deploy/nginx-tls.example.conf) в `/etc/nginx/sites-available/geoproof.conf`, замените `geoproof.example.com` на свой домен, включите сайт, проверьте `sudo nginx -t` и выполните `sudo systemctl reload nginx`.
+5. Проверьте автоматическое продление сертификатов (systemd-таймер `certbot.timer` или cron с reload Nginx):
+
+   ```bash
+   sudo certbot renew --dry-run
+   ```
+
+### Проверка заголовков, MIME, CSP и 404
+
+После запуска контейнера (и отдельно снаружи HTTPS reverse proxy) проверьте ответы:
+
+```bash
+# 1. Главная страница: security-заголовки, CSP, Referrer-Policy, Permissions-Policy, no-cache
+curl -sSI http://127.0.0.1:8080/
+
+# 2. Манифест: MIME application/manifest+json и no-cache
+curl -sSI http://127.0.0.1:8080/manifest.webmanifest
+
+# 3. Service Worker: JS MIME и no-cache
+curl -sSI http://127.0.0.1:8080/sw.js
+
+# 4. Отсутствующий JS в /assets/ и с query-параметрами: строго HTTP 404 (НЕ HTML!)
+curl -sSI http://127.0.0.1:8080/assets/nonexistent.js
+curl -sSI "http://127.0.0.1:8080/assets/nonexistent.js?v=1"
+```
+
+Ожидаемые значения (проверяйте также на внешнем `https://<ваш-домен>`):
+
+- `/manifest.webmanifest`: `HTTP 200`, `Content-Type: application/manifest+json`, `Cache-Control: no-cache, must-revalidate`.
+- `/`, `/index.html`, `/sw.js`, `/workbox-*.js`: `Cache-Control: no-cache, must-revalidate`.
+- `/assets/<хеш>.js` и `/assets/<хеш>.css`: `Cache-Control: public, max-age=31536000, immutable`, корректный MIME (`text/javascript` / `application/javascript`, `text/css`).
+- `/assets/nonexistent.js` и `/assets/nonexistent.js?v=1`: строго `HTTP 404`, без возврата HTML-оболочки.
+- На всех ответах (включая `404`), без дублирования на прокси:
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `Permissions-Policy: camera=(self), geolocation=(self), microphone=()`
+  - `Content-Security-Policy`:
+    - без ключа: `connect-src 'self'` (без `https://api.geoapify.com`);
+    - с ключом: `connect-src 'self' https://api.geoapify.com`.
+- Заголовок `Clear-Site-Data` отсутствует.
+
+## Повторное развёртывание и совместимый откат
+
+1. **Сохраняйте постоянство идентификаторов**: при обновлениях **не меняйте** `origin` (схема, домен, порт), `id` манифеста (`/`) и имя базы IndexedDB (`geoproof`). Смена любого из них отделит или сделает недоступной локальную историю на телефонах.
+2. **Тегируйте каждый выпуск перед обновлением**:
+
+   ```bash
+   # Сборка и тегирование нового выпуска с сохранением предыдущего образа
+   GEOPROOF_IMAGE_TAG=v0.1.1 VITE_APP_BUILD=v0.1.1 docker compose build
+   GEOPROOF_IMAGE_TAG=v0.1.1 docker compose up -d
+   ```
+
+   Фиксируйте для каждого тега образа поддерживаемую версию схемы IndexedDB (`DB_VERSION`).
+3. **Безопасное обновление клиента**: GeoProof использует режим отложенного обновления (`registerType: 'prompt'`) и проверяет состояние всех окон через Web Locks / BroadcastChannel. Обновляйте приложение на устройстве только после завершения записи текущих снимков — активная запись, открытый выбор точности или несохранённый кадр в памяти не прерываются автоматической перезагрузкой.
+4. **Совместимый откат**:
+   - Если схема IndexedDB **не менялась** между выпусками, откат выполняется запуском предыдущего тега образа (`GEOPROOF_IMAGE_TAG=v0.1.0 docker compose up -d --no-build`).
+   - **Запрещён откат на версию, несовместимую с уже обновлённой схемой IndexedDB** (IndexedDB не поддерживает понижение версии схемы). В таком случае выпускайте **совместимый восстановительный релиз**, который умеет читать новую схему без сброса БД и без потери пользовательских JPEG.
+
+## Документация проекта
+
+- [ТЗ GeoProof MVP v3](GeoProof-Codex-MVP-v3.md)
+- [Архитектура](docs/architecture.md)
+- [Поэтапный план разработки и проверок](docs/development-plan.md)
+- [Протокол испытаний на физических устройствах](docs/device-checklist.md)

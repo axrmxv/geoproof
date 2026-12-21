@@ -1,0 +1,17 @@
+# Зависимости и сборка
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+.tmp/
+
+# Локальные переменные окружения (никогда не коммитьте реальные ключи)
+.env
+.env.local
+.env.*.local
+
+# Редакторы и ОС
+.DS_Store
+Thumbs.db
+*.log

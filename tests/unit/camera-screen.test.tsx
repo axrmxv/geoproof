@@ -1,0 +1,561 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CapturePipeline } from '../../src/capture/pipeline';
+import { captureTimestamp } from '../../src/capture/time';
+import { CAPTURE_CONFIG } from '../../src/config/constants';
+import {
+  CameraScreen,
+  type CameraScreenProps,
+} from '../../src/features/camera/CameraScreen';
+import type {
+  EnvironmentInfo,
+  PipelineState,
+  SwUpdateState,
+} from '../../src/types/geoproof';
+
+interface MockVideoTrack extends EventTarget {
+  kind: 'video';
+  readyState: MediaStreamTrackState;
+  muted: boolean;
+  stop: ReturnType<typeof vi.fn>;
+  onended: ((this: MediaStreamTrack, ev: Event) => unknown) | null;
+  onmute: ((this: MediaStreamTrack, ev: Event) => unknown) | null;
+  onunmute: ((this: MediaStreamTrack, ev: Event) => unknown) | null;
+}
+
+function createMockTrack(): MockVideoTrack {
+  const target = new EventTarget() as MockVideoTrack;
+  target.kind = 'video';
+  target.readyState = 'live';
+  target.muted = false;
+  target.stop = vi.fn(() => {
+    target.readyState = 'ended';
+  });
+  target.onended = null;
+  target.onmute = null;
+  target.onunmute = null;
+  return target;
+}
+
+function createMockStream(track: MockVideoTrack = createMockTrack()): {
+  stream: MediaStream;
+  track: MockVideoTrack;
+} {
+  const stream = {
+    getTracks: () => [track as unknown as MediaStreamTrack],
+    getVideoTracks: () => [track as unknown as MediaStreamTrack],
+    getAudioTracks: () => [],
+  } as unknown as MediaStream;
+  return { stream, track };
+}
+
+function createBaseEnv(overrides?: Partial<EnvironmentInfo>): EnvironmentInfo {
+  return {
+    platform: 'android',
+    isStandalone: false,
+    isInAppBrowser: false,
+    inAppBrowserName: null,
+    isSecureContext: true,
+    isOnline: true,
+    isSafari: false,
+    isChrome: true,
+    ...overrides,
+  };
+}
+
+function createBasePipelineState(
+  overrides?: Partial<PipelineState>,
+): PipelineState {
+  return {
+    queueCount: 0,
+    maxQueueSize: CAPTURE_CONFIG.MAX_QUEUE_SIZE,
+    isCapturingCanvas: false,
+    isRecovering: false,
+    dbUnavailable: false,
+    dbBlocked: false,
+    dbVersionChanged: false,
+    lastSavedPhoto: null,
+    statusMessage: null,
+    failure: null,
+    unreadableDraftIds: [],
+    pendingConfirmation: null,
+    ...overrides,
+  };
+}
+
+function createBaseSwState(overrides?: Partial<SwUpdateState>): SwUpdateState {
+  return {
+    offlineReady: false,
+    needRefresh: false,
+    isUpdating: false,
+    updateBlockedReason: null,
+    canPromptInstall: false,
+    ...overrides,
+  };
+}
+
+function createMockPipeline() {
+  return {
+    captureFromVideo: vi.fn().mockResolvedValue('accepted'),
+    confirmPendingCapture: vi.fn().mockResolvedValue(undefined),
+    cancelPendingCapture: vi.fn(),
+    retryFailure: vi.fn().mockResolvedValue(undefined),
+    discardFailureConfirmed: vi.fn().mockResolvedValue(undefined),
+    getState: vi.fn(() => createBasePipelineState()),
+    subscribe: vi.fn(() => () => undefined),
+    isBusy: vi.fn(() => false),
+    setAddressEnabled: vi.fn(),
+    setDbStatus: vi.fn(),
+    refreshLastSavedPhoto: vi.fn().mockResolvedValue(undefined),
+    recoverDrafts: vi.fn().mockResolvedValue(undefined),
+    onPhotoDeleted: vi.fn().mockResolvedValue(undefined),
+    dispose: vi.fn(),
+  } as unknown as CapturePipeline & {
+    captureFromVideo: ReturnType<typeof vi.fn>;
+    confirmPendingCapture: ReturnType<typeof vi.fn>;
+    cancelPendingCapture: ReturnType<typeof vi.fn>;
+    retryFailure: ReturnType<typeof vi.fn>;
+    discardFailureConfirmed: ReturnType<typeof vi.fn>;
+  };
+}
+
+function setVideoMetrics(
+  video: HTMLVideoElement,
+  metrics: {
+    readyState: number;
+    videoWidth: number;
+    videoHeight: number;
+    paused?: boolean;
+    ended?: boolean;
+  },
+): void {
+  Object.defineProperties(video, {
+    readyState: { value: metrics.readyState, configurable: true },
+    videoWidth: { value: metrics.videoWidth, configurable: true },
+    videoHeight: { value: metrics.videoHeight, configurable: true },
+    paused: { value: metrics.paused ?? false, configurable: true },
+    ended: { value: metrics.ended ?? false, configurable: true },
+  });
+}
+
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', {
+    value: state,
+    configurable: true,
+  });
+}
+
+describe('CameraScreen', () => {
+  let getUserMediaMock: ReturnType<typeof vi.fn>;
+  let watchPositionMock: ReturnType<typeof vi.fn>;
+  let clearWatchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    setDocumentVisibility('visible');
+
+    Object.defineProperty(window, 'isSecureContext', {
+      value: true,
+      configurable: true,
+    });
+
+    getUserMediaMock = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia: getUserMediaMock,
+      },
+      configurable: true,
+    });
+
+    watchPositionMock = vi.fn().mockReturnValue(77);
+    clearWatchMock = vi.fn();
+    Object.defineProperty(navigator, 'geolocation', {
+      value: {
+        watchPosition: watchPositionMock,
+        clearWatch: clearWatchMock,
+      },
+      configurable: true,
+    });
+
+    // В jsdom HTMLMediaElement.prototype.play может возвращать undefined или ошибку.
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    setDocumentVisibility('visible');
+    vi.restoreAllMocks();
+  });
+
+  function renderCameraScreen(
+    overrides?: Partial<CameraScreenProps>,
+  ) {
+    const pipeline = createMockPipeline();
+    const props: CameraScreenProps = {
+      pipeline,
+      pipelineState: createBasePipelineState(),
+      env: createBaseEnv(),
+      addressEnabled: false,
+      isGeoapifyReady: true,
+      onboardingDismissed: true,
+      swState: createBaseSwState(),
+      onToggleAddress: vi.fn(),
+      onDismissOnboarding: vi.fn(),
+      onPromptInstall: vi.fn(),
+      onOpenLatestPhoto: vi.fn(),
+      onNavigate: vi.fn(),
+      onOpenManualIosSave: vi.fn(),
+      ...overrides,
+    };
+    const result = render(<CameraScreen {...props} />);
+    return { ...result, props, pipeline };
+  }
+
+  describe('Первый экран (онбординг)', () => {
+    it('показывает кнопку «Открыть камеру», выключенный адрес по умолчанию и инструкцию установки во вкладке', () => {
+      const { props } = renderCameraScreen({
+        onboardingDismissed: false,
+        addressEnabled: false,
+        isGeoapifyReady: true,
+        env: createBaseEnv({ isStandalone: false }),
+      });
+
+      const openBtn = screen.getByRole('button', { name: 'Открыть камеру' });
+      expect(openBtn).toBeInTheDocument();
+
+      const addrSwitch = screen.getByRole('switch', { name: 'Определять адрес' });
+      expect(addrSwitch).not.toBeChecked();
+      expect(addrSwitch).not.toBeDisabled();
+      expect(screen.getByText(/Geoapify/i)).toBeInTheDocument();
+      expect(screen.getByText(/Установите на главный экран/i)).toBeInTheDocument();
+      expect(screen.getByText(/7 дней без использования/i)).toBeInTheDocument();
+
+      fireEvent.click(openBtn);
+      expect(props.onDismissOnboarding).toHaveBeenCalledTimes(1);
+      expect(getUserMediaMock).not.toHaveBeenCalled();
+    });
+
+    it('отключает переключатель адреса с понятной причиной при отсутствии ключа Geoapify', () => {
+      renderCameraScreen({
+        onboardingDismissed: false,
+        addressEnabled: false,
+        isGeoapifyReady: false,
+      });
+
+      const addrSwitch = screen.getByRole('switch', { name: 'Определять адрес' });
+      expect(addrSwitch).toBeDisabled();
+      expect(addrSwitch).not.toBeChecked();
+      expect(screen.getByText(/не настроен ключ Geoapify/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Локальные координаты и точность продолжают работать/i),
+      ).toBeInTheDocument();
+    });
+
+    it('скрывает инструкцию установки при запуске в режиме standalone', () => {
+      renderCameraScreen({
+        onboardingDismissed: false,
+        env: createBaseEnv({ isStandalone: true }),
+      });
+
+      expect(
+        screen.queryByText(/Установите на главный экран/i),
+      ).not.toBeInTheDocument();
+    });
+
+    it('показывает предупреждение во встроенном браузере (In-App Browser)', () => {
+      renderCameraScreen({
+        onboardingDismissed: false,
+        env: createBaseEnv({
+          isInAppBrowser: true,
+          inAppBrowserName: 'Telegram',
+        }),
+      });
+
+      expect(
+        screen.getByText(/Открыто во встроенном браузере \(Telegram\)/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Откройте ссылку GeoProof в Chrome или Safari/i),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe('Блокировка спуска и готовность видеопотока', () => {
+    it('блокирует спуск при readyState === 1, разблокирует при readyState === 2, защищает от двойного нажатия и блокирует при track.ended', async () => {
+      const { stream, track } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      let resolveCapture!: (value: 'accepted') => void;
+      const capturePromise = new Promise<'accepted'>((resolve) => {
+        resolveCapture = resolve;
+      });
+      const mockPipeline = createMockPipeline();
+      mockPipeline.captureFromVideo.mockReturnValue(capturePromise);
+
+      const { container } = renderCameraScreen({
+        onboardingDismissed: true,
+        pipeline: mockPipeline,
+      });
+
+      await waitFor(() => {
+        expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+
+      // readyState === 1 (только метаданные) — спуск должен оставаться заблокированным!
+      setVideoMetrics(video, { readyState: 1, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+      expect(shutter).toBeDisabled();
+
+      // readyState === 2 (HAVE_CURRENT_DATA) — спуск разблокирован!
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+      await waitFor(() => {
+        expect(shutter).not.toBeDisabled();
+      });
+
+      // Двойное нажатие на спуск — захват вызывается строго 1 раз.
+      fireEvent.click(shutter);
+      fireEvent.click(shutter);
+      expect(mockPipeline.captureFromVideo).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveCapture('accepted');
+        await capturePromise;
+      });
+
+      // Завершение трека (track.ended) — спуск немедленно блокируется, геолокация остановлена.
+      await act(async () => {
+        track.readyState = 'ended';
+        track.dispatchEvent(new Event('ended'));
+      });
+
+      expect(shutter).toBeDisabled();
+      expect(
+        screen.getByRole('button', { name: 'Включить камеру снова' }),
+      ).toBeInTheDocument();
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+    });
+  });
+
+  describe('Жизненный цикл: фон, pagehide, поздний getUserMedia и P2-3', () => {
+    it('останавливает камеру и clearWatch при visibilitychange: hidden', async () => {
+      const { stream, track } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      renderCameraScreen({ onboardingDismissed: true });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        setDocumentVisibility('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+    });
+
+    it('останавливает камеру и clearWatch при pagehide', async () => {
+      const { stream, track } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      renderCameraScreen({ onboardingDismissed: true });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+    });
+
+    it('немедленно останавливает поздний поток getUserMedia, пришедший после ухода в фон', async () => {
+      let resolveStream!: (stream: MediaStream) => void;
+      const delayedStreamPromise = new Promise<MediaStream>((resolve) => {
+        resolveStream = resolve;
+      });
+      getUserMediaMock.mockReturnValue(delayedStreamPromise);
+
+      renderCameraScreen({ onboardingDismissed: true });
+
+      await waitFor(() => {
+        expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+      });
+
+      // Уходим в фон до того, как getUserMedia вернул поток.
+      await act(async () => {
+        setDocumentVisibility('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      const { stream: lateStream, track: lateTrack } = createMockStream();
+      await act(async () => {
+        resolveStream(lateStream);
+        await delayedStreamPromise;
+      });
+
+      expect(lateTrack.stop).toHaveBeenCalledTimes(1);
+      expect(watchPositionMock).not.toHaveBeenCalled();
+    });
+
+    it('сбрасывает pendingConfirmation при уходе в фон (P2-3)', async () => {
+      const { stream, track } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const mockPipeline = createMockPipeline();
+      const ts = captureTimestamp(new Date('2026-12-21T09:41:08.000Z'));
+
+      renderCameraScreen({
+        onboardingDismissed: true,
+        pipeline: mockPipeline,
+        pipelineState: createBasePipelineState({
+          pendingConfirmation: {
+            id: 'pending-1',
+            reason: 'low-accuracy',
+            evaluation: {
+              status: 'low-accuracy',
+              ageMs: 2_000,
+              position: {
+                latitude: 55.7,
+                longitude: 37.6,
+                accuracy: 85,
+                timestamp: ts.capturedAtEpochMs - 2_000,
+                receivedAtEpochMs: ts.capturedAtEpochMs - 1_900,
+              },
+            },
+            timestamp: ts,
+            previewUrl: '',
+            width: 1280,
+            height: 720,
+            addressEnabledAtCapture: false,
+          },
+        }),
+      });
+
+      expect(screen.getByText(/Низкая точность координат/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Продолжить с ±85 м' }),
+      ).toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        setDocumentVisibility('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(mockPipeline.cancelPendingCapture).toHaveBeenCalled();
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+    });
+  });
+
+  describe('Ошибки контекста, разрешений и сбоя хранения', () => {
+    it('показывает ошибку небезопасного контекста (isSecureContext === false) и не запрашивает камеру', async () => {
+      renderCameraScreen({
+        onboardingDismissed: true,
+        env: createBaseEnv({ isSecureContext: false }),
+      });
+
+      expect(
+        await screen.findByText(/Требуется защищённое соединение HTTPS/i),
+      ).toBeInTheDocument();
+      expect(getUserMediaMock).not.toHaveBeenCalled();
+      expect(watchPositionMock).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole('button', { name: 'Сделать снимок' }),
+      ).toBeDisabled();
+    });
+
+    it('показывает подсказку восстановления разрешений при NotAllowedError (в т.ч. для iOS standalone)', async () => {
+      getUserMediaMock.mockRejectedValue(
+        new DOMException('Permission denied', 'NotAllowedError'),
+      );
+
+      renderCameraScreen({
+        onboardingDismissed: true,
+        env: createBaseEnv({
+          platform: 'ios',
+          isStandalone: true,
+          isSafari: true,
+          isChrome: false,
+        }),
+      });
+
+      expect(await screen.findByText(/Нет доступа к камере/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/системные «Настройки» iPhone/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Повторить' }),
+      ).toBeInTheDocument();
+    });
+
+    it('при сбое хранения требует явного подтверждения отказа и сохраняет кадр при отмене диалога', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const mockPipeline = createMockPipeline();
+      renderCameraScreen({
+        onboardingDismissed: true,
+        pipeline: mockPipeline,
+        pipelineState: createBasePipelineState({
+          failure: {
+            id: 'fail-1',
+            stage: 'tx-b',
+            errorName: 'QuotaExceededError',
+            message: 'Недостаточно места в локальном хранилище.',
+            isQuotaError: true,
+            draftSavedInDb: true,
+            finalJpegBlob: new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+            thumbnailBlob: new Blob(['thumb-bytes'], { type: 'image/jpeg' }),
+            cleanBlob: new Blob(['png-bytes'], { type: 'image/png' }),
+            metadata: null,
+            draftRecord: null,
+            fileName: 'GeoProof_20261221_094108_000.jpg',
+          },
+        }),
+      });
+
+      expect(
+        screen.getByText(/Снимок не сохранён\. Не закрывайте приложение/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Экспортировать' }),
+      ).toBeInTheDocument();
+
+      // Первый клик открывает подтверждение потери единственной копии.
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Не сохранять этот кадр' }),
+      );
+      expect(
+        screen.getByText(/Удалить несохранённый кадр\?/i),
+      ).toBeInTheDocument();
+
+      // Отмена диалога сохраняет кадр.
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Вернуться к снимку' }),
+      );
+      expect(mockPipeline.discardFailureConfirmed).not.toHaveBeenCalled();
+
+      // Повторный клик и подтверждение вызывают discardFailureConfirmed.
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Не сохранять этот кадр' }),
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Удалить и не сохранять' }),
+      );
+      expect(mockPipeline.discardFailureConfirmed).toHaveBeenCalledTimes(1);
+    });
+  });
+});

@@ -1,0 +1,89 @@
+# Конфигурация Nginx для статического PWA-сайта GeoProof MVP v3.
+# Стандартные MIME-типы (включая JS, CSS, PNG, SVG) наследуются из /etc/nginx/mime.types.
+# Файл /etc/nginx/conf.d/security-headers.inc генерируется на этапе сборки образа.
+
+server {
+    listen 80;
+    server_name _;
+
+    server_tokens off;
+    charset utf-8;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_min_length 256;
+    gzip_types
+        text/plain
+        text/css
+        text/javascript
+        application/javascript
+        application/json
+        application/manifest+json
+        image/svg+xml;
+
+    # Базовые заголовки безопасности на уровне server (на случай ответов вне location).
+    # В каждом location с add_header файл подключается повторно из-за правил наследования Nginx.
+    include /etc/nginx/conf.d/security-headers.inc;
+
+    # Перепроверка точки входа, манифеста и сервис-воркера при каждом обращении.
+    location = /index.html {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    location = /manifest.webmanifest {
+        include /etc/nginx/conf.d/mime-manifest.types;
+        default_type application/manifest+json;
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    location = /sw.js {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    location ~* ^/workbox-.*\.js$ {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    # Версионированные ресурсы Vite: длительное кеширование, строгий 404 при отсутствии.
+    location ^~ /assets/ {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Дополнительные *.webmanifest (если появятся) с корректным MIME и строгим 404.
+    location ~* \.webmanifest$ {
+        include /etc/nginx/conf.d/mime-manifest.types;
+        default_type application/manifest+json;
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    # Любой отсутствующий статический файл с расширением всегда возвращает 404, никогда не HTML.
+    location ~* \.(?:js|mjs|css|png|jpg|jpeg|svg|ico|webp|woff2?|map|webmanifest)$ {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    # Fallback на index.html разрешён только для навигации внутри SPA-оболочки.
+    location / {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -1,0 +1,5 @@
+# MIME-тип для Web App Manifest.
+# Подключается только в location для *.webmanifest, чтобы не переопределять /etc/nginx/mime.types.
+types {
+    application/manifest+json webmanifest;
+}

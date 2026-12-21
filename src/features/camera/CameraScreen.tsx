@@ -1,0 +1,1416 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { evaluatePosition } from '../../capture/position';
+import type { CapturePipeline } from '../../capture/pipeline';
+import { CAPTURE_CONFIG } from '../../config/constants';
+import {
+  isVideoReadyForCapture,
+  mapCameraError,
+  requestCameraStream,
+  stopMediaStream,
+} from '../../platform/camera';
+import { prepareExport, sharePreparedFiles } from '../../platform/export';
+import {
+  type GeolocationWatchErrorStatus,
+  startPositionWatch,
+  stopPositionWatch,
+} from '../../platform/geolocation';
+import type {
+  CameraErrorInfo,
+  CameraStatus,
+  EnvironmentInfo,
+  GeoPositionSnapshot,
+  LiveGeoState,
+  PipelineState,
+  PositionEvaluationStatus,
+  ScreenId,
+  SwUpdateState,
+} from '../../types/geoproof';
+import styles from './CameraScreen.module.css';
+
+export interface CameraScreenProps {
+  pipeline: CapturePipeline;
+  pipelineState: PipelineState;
+  env: EnvironmentInfo;
+  addressEnabled: boolean;
+  isGeoapifyReady: boolean;
+  onboardingDismissed: boolean;
+  swState: SwUpdateState;
+  onToggleAddress: (enabled: boolean) => void;
+  onDismissOnboarding: () => void;
+  onPromptInstall: () => void;
+  onOpenLatestPhoto: (photoId: string) => void;
+  onNavigate: (screen: ScreenId) => void;
+  onOpenManualIosSave: (blob: Blob, fileName: string) => void;
+}
+
+type VideoWithFrameCallback = Omit<
+  HTMLVideoElement,
+  'requestVideoFrameCallback' | 'cancelVideoFrameCallback'
+> & {
+  requestVideoFrameCallback?: (callback: () => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+const INITIAL_GEO_STATE: LiveGeoState = {
+  status: 'idle',
+  position: null,
+  ageMs: null,
+};
+
+function computeLiveGeoFromSnapshot(
+  position: GeoPositionSnapshot | null,
+  nowMs: number,
+  prev: LiveGeoState,
+): LiveGeoState {
+  if (!position) {
+    return prev;
+  }
+  const evaluation = evaluatePosition(position, nowMs);
+  if (evaluation.status === 'valid') {
+    return {
+      status: 'ready',
+      position,
+      ageMs: evaluation.ageMs,
+    };
+  }
+  if (evaluation.status === 'low-accuracy') {
+    return {
+      status: 'low-accuracy',
+      position,
+      ageMs: evaluation.ageMs,
+    };
+  }
+  return {
+    status: 'stale',
+    position,
+    ageMs: evaluation.ageMs,
+  };
+}
+
+function getPermissionRecoveryHint(env: EnvironmentInfo): string {
+  if (env.platform === 'ios' && env.isStandalone) {
+    return 'Откройте системные «Настройки» iPhone, разрешите доступ к камере и геолокации для веб-приложений Safari и вернитесь в GeoProof.';
+  }
+  if (env.platform === 'ios') {
+    return 'В Safari откройте меню страницы рядом с адресной строкой → «Настройки веб-сайта» → разрешите «Камера» и «Геопозиция», затем нажмите «Повторить».';
+  }
+  return 'Нажмите значок настроек сайта рядом с адресной строкой браузера, разрешите «Камера» и «Местоположение», затем нажмите «Повторить».';
+}
+
+function getGeoStatusView(liveGeo: LiveGeoState): {
+  icon: string;
+  label: string;
+  tone: 'ok' | 'warn' | 'error' | 'neutral';
+} {
+  switch (liveGeo.status) {
+    case 'ready': {
+      const acc = liveGeo.position ? Math.round(liveGeo.position.accuracy) : 0;
+      return {
+        icon: '●',
+        label: `Точность ±${acc} м`,
+        tone: 'ok',
+      };
+    }
+    case 'low-accuracy': {
+      const acc = liveGeo.position ? Math.round(liveGeo.position.accuracy) : 0;
+      return {
+        icon: '▲',
+        label: `Низкая точность ±${acc} м`,
+        tone: 'warn',
+      };
+    }
+    case 'stale':
+      return {
+        icon: '▲',
+        label: 'Координаты устарели',
+        tone: 'warn',
+      };
+    case 'denied':
+      return {
+        icon: '✕',
+        label: 'Доступ к геолокации запрещён',
+        tone: 'error',
+      };
+    case 'timeout':
+      return {
+        icon: '▲',
+        label: 'Истекло ожидание координат',
+        tone: 'warn',
+      };
+    case 'unavailable':
+      return {
+        icon: '✕',
+        label: 'Геолокация недоступна',
+        tone: 'error',
+      };
+    case 'unsupported':
+      return {
+        icon: '✕',
+        label: 'Геолокация не поддерживается',
+        tone: 'error',
+      };
+    case 'searching':
+    case 'idle':
+    default:
+      return {
+        icon: '◎',
+        label: 'Ищем координаты',
+        tone: 'neutral',
+      };
+  }
+}
+
+function getNoPositionReasonText(status: PositionEvaluationStatus): string {
+  switch (status) {
+    case 'stale':
+      return 'Последняя полученная позиция старше 30 секунд и не может быть записана в снимок.';
+    case 'future':
+      return 'Метка времени геолокации опережает часы устройства и отклонена.';
+    case 'invalid':
+      return 'Получены некорректные данные координат.';
+    case 'missing':
+    default:
+      return 'Свежие координаты ещё не получены.';
+  }
+}
+
+export function CameraScreen({
+  pipeline,
+  pipelineState,
+  env,
+  addressEnabled,
+  isGeoapifyReady,
+  onboardingDismissed,
+  swState,
+  onToggleAddress,
+  onDismissOnboarding,
+  onPromptInstall,
+  onOpenLatestPhoto,
+  onNavigate,
+  onOpenManualIosSave,
+}: CameraScreenProps) {
+  const [cameraStatus, setCameraStatus] = useState<CameraStatus>('idle');
+  const [cameraError, setCameraError] = useState<CameraErrorInfo | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const [orientationPaused, setOrientationPaused] = useState(false);
+  const [liveGeo, setLiveGeo] = useState<LiveGeoState>(INITIAL_GEO_STATE);
+  const [isSubmittingCapture, setIsSubmittingCapture] = useState(false);
+  const [flashVisible, setFlashVisible] = useState(false);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const shutterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const sessionIdRef = useRef(0);
+  const unmountedRef = useRef(false);
+  const wasActiveBeforeHideRef = useRef(false);
+  const captureClickGuardRef = useRef(false);
+  const trackCleanupRef = useRef<(() => void) | null>(null);
+  const orientationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frameCallbackIdRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevModalOpenRef = useRef(false);
+
+  const pipelineRef = useRef(pipeline);
+  pipelineRef.current = pipeline;
+  const envRef = useRef(env);
+  envRef.current = env;
+  const onboardingDismissedRef = useRef(onboardingDismissed);
+  onboardingDismissedRef.current = onboardingDismissed;
+  const cameraStatusRef = useRef(cameraStatus);
+  cameraStatusRef.current = cameraStatus;
+
+  const clearOrientationWaiters = useCallback(() => {
+    if (orientationTimerRef.current !== null) {
+      clearTimeout(orientationTimerRef.current);
+      orientationTimerRef.current = null;
+    }
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (
+      frameCallbackIdRef.current !== null &&
+      video &&
+      typeof video.cancelVideoFrameCallback === 'function'
+    ) {
+      try {
+        video.cancelVideoFrameCallback(frameCallbackIdRef.current);
+      } catch {
+        // Игнорируем ошибку отмены уже завершённого frame callback.
+      }
+    }
+    frameCallbackIdRef.current = null;
+  }, []);
+
+  const stopGeolocation = useCallback(() => {
+    if (watchIdRef.current !== null) {
+      stopPositionWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    setLiveGeo(INITIAL_GEO_STATE);
+  }, []);
+
+  const startGeolocation = useCallback((expectedSessionId: number) => {
+    if (watchIdRef.current !== null) {
+      stopPositionWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+
+    setLiveGeo({
+      status: 'searching',
+      position: null,
+      ageMs: null,
+    });
+
+    const id = startPositionWatch(
+      (snapshot: GeoPositionSnapshot) => {
+        if (unmountedRef.current || sessionIdRef.current !== expectedSessionId) {
+          return;
+        }
+        setLiveGeo((prev) =>
+          computeLiveGeoFromSnapshot(snapshot, Date.now(), prev),
+        );
+      },
+      (errStatus: GeolocationWatchErrorStatus, code?: number) => {
+        if (unmountedRef.current || sessionIdRef.current !== expectedSessionId) {
+          return;
+        }
+        setLiveGeo({
+          status: errStatus,
+          position: null,
+          ageMs: null,
+          errorCode: code,
+        });
+      },
+    );
+
+    if (sessionIdRef.current === expectedSessionId && !unmountedRef.current) {
+      watchIdRef.current = id;
+    } else if (id !== null) {
+      stopPositionWatch(id);
+    }
+  }, []);
+
+  const stopCameraAndGeo = useCallback(
+    (options?: { keepError?: boolean; resetStatusToIdle?: boolean }) => {
+      sessionIdRef.current += 1;
+      clearOrientationWaiters();
+
+      if (trackCleanupRef.current) {
+        trackCleanupRef.current();
+        trackCleanupRef.current = null;
+      }
+
+      if (streamRef.current) {
+        stopMediaStream(streamRef.current);
+        streamRef.current = null;
+      }
+
+      const video = videoRef.current;
+      if (video && 'srcObject' in video) {
+        try {
+          video.srcObject = null;
+        } catch {
+          // Игнорируем ошибку очистки srcObject.
+        }
+      }
+
+      stopGeolocation();
+      setVideoReady(false);
+      setOrientationPaused(false);
+
+      if (options?.resetStatusToIdle) {
+        setCameraStatus('idle');
+      }
+      if (!options?.keepError) {
+        setCameraError(null);
+      }
+    },
+    [clearOrientationWaiters, stopGeolocation],
+  );
+
+  const checkVideoReadiness = useCallback(() => {
+    if (unmountedRef.current) {
+      return;
+    }
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (!video || !stream) {
+      return;
+    }
+
+    const tracks = stream.getVideoTracks();
+    if (tracks.length === 0 || tracks.every((t) => t.readyState === 'ended')) {
+      setVideoReady(false);
+      setCameraStatus('track-ended');
+      return;
+    }
+    if (tracks.every((t) => t.muted)) {
+      setVideoReady(false);
+      setCameraStatus('track-muted');
+      return;
+    }
+
+    if (isVideoReadyForCapture(video, stream)) {
+      setVideoReady(true);
+      setOrientationPaused(false);
+      setCameraStatus('ready');
+    } else {
+      setVideoReady(false);
+    }
+  }, []);
+
+  const scheduleFrameSettleCheck = useCallback(() => {
+    clearOrientationWaiters();
+    const mySessionId = sessionIdRef.current;
+    const video = videoRef.current as VideoWithFrameCallback | null;
+
+    const verify = (): void => {
+      if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+        return;
+      }
+      checkVideoReadiness();
+    };
+
+    if (video && typeof video.requestVideoFrameCallback === 'function') {
+      frameCallbackIdRef.current = video.requestVideoFrameCallback(() => {
+        frameCallbackIdRef.current = null;
+        verify();
+      });
+    }
+
+    // Таймаут только запускает повторную проверку готовности кадра, но сам спуск не разрешает.
+    orientationTimerRef.current = setTimeout(() => {
+      orientationTimerRef.current = null;
+      verify();
+    }, CAPTURE_CONFIG.ORIENTATION_SETTLE_TIMEOUT_MS);
+  }, [checkVideoReadiness, clearOrientationWaiters]);
+
+  const startCamera = useCallback(async () => {
+    if (unmountedRef.current) {
+      return;
+    }
+
+    if (!envRef.current.isSecureContext) {
+      stopCameraAndGeo({ keepError: true });
+      setCameraStatus('error');
+      setCameraError({
+        kind: 'insecure-context',
+        message:
+          'Камера работает только по защищённому соединению HTTPS. Откройте GeoProof по HTTPS-адресу.',
+      });
+      return;
+    }
+
+    stopCameraAndGeo();
+    const mySessionId = sessionIdRef.current;
+    setCameraStatus('starting');
+    setCameraError(null);
+
+    let stream: MediaStream;
+    try {
+      stream = await requestCameraStream();
+    } catch (err: unknown) {
+      if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+        return;
+      }
+      setCameraStatus('error');
+      setCameraError(mapCameraError(err));
+      return;
+    }
+
+    // Если пользователь ушёл в фон или размонтировал экран, пока getUserMedia решался —
+    // немедленно останавливаем поздний поток!
+    if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+      stopMediaStream(stream);
+      return;
+    }
+
+    streamRef.current = stream;
+
+    const video = videoRef.current;
+    if (video) {
+      video.srcObject = stream;
+      if (typeof video.play === 'function') {
+        try {
+          const playResult = video.play();
+          if (playResult && typeof playResult.then === 'function') {
+            await playResult.catch(() => undefined);
+          }
+        } catch {
+          // Игнорируем ошибку автовоспроизведения; готовность проверяется по readyState.
+        }
+      }
+    }
+
+    if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+      stopMediaStream(stream);
+      streamRef.current = null;
+      return;
+    }
+
+    // Подписываемся на события видеотреков: ended / mute / unmute.
+    const videoTracks = stream.getVideoTracks();
+    const cleanups: Array<() => void> = [];
+
+    for (const track of videoTracks) {
+      const handleEnded = (): void => {
+        if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+          return;
+        }
+        stopGeolocation();
+        setVideoReady(false);
+        setOrientationPaused(false);
+        setCameraStatus('track-ended');
+      };
+
+      const handleMute = (): void => {
+        if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+          return;
+        }
+        setVideoReady(false);
+        setCameraStatus('track-muted');
+      };
+
+      const handleUnmute = (): void => {
+        if (unmountedRef.current || sessionIdRef.current !== mySessionId) {
+          return;
+        }
+        scheduleFrameSettleCheck();
+      };
+
+      if (typeof track.addEventListener === 'function') {
+        track.addEventListener('ended', handleEnded);
+        track.addEventListener('mute', handleMute);
+        track.addEventListener('unmute', handleUnmute);
+        cleanups.push(() => {
+          track.removeEventListener('ended', handleEnded);
+          track.removeEventListener('mute', handleMute);
+          track.removeEventListener('unmute', handleUnmute);
+        });
+      }
+
+      const prevOnEnded = track.onended;
+      const prevOnMute = track.onmute;
+      const prevOnUnmute = track.onunmute;
+      track.onended = handleEnded;
+      track.onmute = handleMute;
+      track.onunmute = handleUnmute;
+      cleanups.push(() => {
+        if (track.onended === handleEnded) {
+          track.onended = prevOnEnded;
+        }
+        if (track.onmute === handleMute) {
+          track.onmute = prevOnMute;
+        }
+        if (track.onunmute === handleUnmute) {
+          track.onunmute = prevOnUnmute;
+        }
+      });
+    }
+
+    trackCleanupRef.current = () => {
+      for (const fn of cleanups) {
+        fn();
+      }
+    };
+
+    // Запускаем геолокацию строго только при активной камере.
+    startGeolocation(mySessionId);
+
+    // Проверяем, не готов ли видеокадр уже сейчас.
+    checkVideoReadiness();
+  }, [
+    checkVideoReadiness,
+    scheduleFrameSettleCheck,
+    startGeolocation,
+    stopCameraAndGeo,
+    stopGeolocation,
+  ]);
+
+  // Автозапуск камеры при активном экране видоискателя и остановка при размонтировании.
+  useEffect(() => {
+    unmountedRef.current = false;
+
+    if (onboardingDismissed) {
+      void startCamera();
+    } else {
+      stopCameraAndGeo({ resetStatusToIdle: true });
+    }
+
+    return () => {
+      unmountedRef.current = true;
+      if (flashTimerRef.current !== null) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      pipelineRef.current.cancelPendingCapture();
+      stopCameraAndGeo({ resetStatusToIdle: true });
+    };
+  }, [onboardingDismissed, env.isSecureContext, startCamera, stopCameraAndGeo]);
+
+  // Обновление возраста позиции каждую секунду даже без новых событий watchPosition.
+  useEffect(() => {
+    if (!onboardingDismissed) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setLiveGeo((prev) => {
+        if (!prev.position) {
+          return prev;
+        }
+        return computeLiveGeoFromSnapshot(prev.position, Date.now(), prev);
+      });
+    }, 1000);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [onboardingDismissed]);
+
+  // Жизненный цикл вкладки: visibilitychange / pagehide / pageshow.
+  useEffect(() => {
+    const handleHide = (): void => {
+      const hadActiveCamera =
+        onboardingDismissedRef.current &&
+        (streamRef.current !== null || cameraStatusRef.current === 'starting');
+      if (hadActiveCamera) {
+        wasActiveBeforeHideRef.current = true;
+      }
+      pipelineRef.current.cancelPendingCapture();
+      stopCameraAndGeo({ resetStatusToIdle: true });
+    };
+
+    const handleVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        handleHide();
+      } else if (
+        document.visibilityState === 'visible' &&
+        onboardingDismissedRef.current &&
+        wasActiveBeforeHideRef.current &&
+        streamRef.current === null
+      ) {
+        wasActiveBeforeHideRef.current = false;
+        void startCamera();
+      }
+    };
+
+    const handlePageHide = (): void => {
+      handleHide();
+    };
+
+    const handlePageShow = (): void => {
+      if (
+        onboardingDismissedRef.current &&
+        wasActiveBeforeHideRef.current &&
+        streamRef.current === null &&
+        document.visibilityState !== 'hidden'
+      ) {
+        wasActiveBeforeHideRef.current = false;
+        void startCamera();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [startCamera, stopCameraAndGeo]);
+
+  // Реакция на смену ориентации экрана.
+  useEffect(() => {
+    if (!onboardingDismissed) {
+      return;
+    }
+
+    const handleOrientation = (): void => {
+      if (!streamRef.current) {
+        return;
+      }
+      setOrientationPaused(true);
+      setCameraStatus('paused-orientation');
+      scheduleFrameSettleCheck();
+    };
+
+    window.addEventListener('orientationchange', handleOrientation);
+    const orientationObj =
+      typeof screen !== 'undefined' ? screen.orientation : undefined;
+    if (orientationObj && typeof orientationObj.addEventListener === 'function') {
+      orientationObj.addEventListener('change', handleOrientation);
+    }
+
+    return () => {
+      window.removeEventListener('orientationchange', handleOrientation);
+      if (
+        orientationObj &&
+        typeof orientationObj.removeEventListener === 'function'
+      ) {
+        orientationObj.removeEventListener('change', handleOrientation);
+      }
+    };
+  }, [onboardingDismissed, scheduleFrameSettleCheck]);
+
+  // Object URL для последней сохранённой миниатюры с корректным revokeObjectURL.
+  const latestThumbBlob = pipelineState.lastSavedPhoto?.thumbnailBlob ?? null;
+  useEffect(() => {
+    if (!latestThumbBlob || typeof URL.createObjectURL !== 'function') {
+      setThumbUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(latestThumbBlob);
+    setThumbUrl(url);
+    return () => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Игнорируем ошибку освобождения URL.
+      }
+    };
+  }, [latestThumbBlob]);
+
+  // Сброс локальных диалогов отказа/экспорта при смене или очистке failure.
+  const failureId = pipelineState.failure?.id ?? null;
+  useEffect(() => {
+    setConfirmDiscardOpen(false);
+    setExportFeedback(null);
+  }, [failureId]);
+
+  // Возврат фокуса на кнопку спуска после закрытия модальных диалогов.
+  const isModalOpen =
+    pipelineState.pendingConfirmation !== null || pipelineState.failure !== null;
+  useEffect(() => {
+    if (prevModalOpenRef.current && !isModalOpen) {
+      shutterButtonRef.current?.focus();
+    }
+    prevModalOpenRef.current = isModalOpen;
+  }, [isModalOpen]);
+
+  // Поддержка Escape для отмены диалога подтверждения (но не для failure!).
+  useEffect(() => {
+    if (!pipelineState.pendingConfirmation) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        pipelineRef.current.cancelPendingCapture();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pipelineState.pendingConfirmation]);
+
+  // Предподготовка файла экспорта до нажатия «Экспортировать» (сохраняет user activation).
+  const failure = pipelineState.failure;
+  const preparedFailureExport = useMemo(() => {
+    if (!failure?.finalJpegBlob) {
+      return null;
+    }
+    return prepareExport([
+      {
+        blob: failure.finalJpegBlob,
+        fileName: failure.fileName,
+      },
+    ]);
+  }, [failure?.finalJpegBlob, failure?.fileName]);
+
+  const triggerShutterFlash = useCallback(() => {
+    setFlashVisible(true);
+    if (flashTimerRef.current !== null) {
+      clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = setTimeout(() => {
+      flashTimerRef.current = null;
+      setFlashVisible(false);
+    }, 150);
+  }, []);
+
+  const canCapture =
+    cameraStatus === 'ready' &&
+    videoReady &&
+    !orientationPaused &&
+    !pipelineState.isCapturingCanvas &&
+    pipelineState.queueCount < pipelineState.maxQueueSize &&
+    pipelineState.pendingConfirmation === null &&
+    pipelineState.failure === null &&
+    !pipelineState.dbBlocked &&
+    !pipelineState.dbVersionChanged &&
+    !isSubmittingCapture;
+
+  const executeCapture = useCallback(
+    async (forceNoCoords: boolean) => {
+      if (captureClickGuardRef.current) {
+        return;
+      }
+      const video = videoRef.current;
+      const stream = streamRef.current;
+      if (
+        !video ||
+        !stream ||
+        cameraStatus !== 'ready' ||
+        orientationPaused ||
+        !isVideoReadyForCapture(video, stream)
+      ) {
+        return;
+      }
+
+      captureClickGuardRef.current = true;
+      setIsSubmittingCapture(true);
+      try {
+        const outcome = await pipeline.captureFromVideo(
+          video,
+          forceNoCoords ? null : liveGeo.position,
+          forceNoCoords ? { forceNoCoords: true } : undefined,
+        );
+        if (outcome === 'accepted') {
+          triggerShutterFlash();
+        }
+      } finally {
+        captureClickGuardRef.current = false;
+        if (!unmountedRef.current) {
+          setIsSubmittingCapture(false);
+        }
+      }
+    },
+    [cameraStatus, liveGeo.position, orientationPaused, pipeline, triggerShutterFlash],
+  );
+
+  const handleRetryGeolocation = useCallback(() => {
+    if (streamRef.current) {
+      startGeolocation(sessionIdRef.current);
+    }
+  }, [startGeolocation]);
+
+  const handleVideoResize = useCallback(() => {
+    if (!streamRef.current) {
+      return;
+    }
+    setOrientationPaused(true);
+    setCameraStatus('paused-orientation');
+    scheduleFrameSettleCheck();
+  }, [scheduleFrameSettleCheck]);
+
+  const handleFailureExport = useCallback(() => {
+    if (!preparedFailureExport) {
+      return;
+    }
+    setExportFeedback(null);
+    // Вызываем sharePreparedFiles синхронно из клика без предшествующего await.
+    void sharePreparedFiles(preparedFailureExport, env).then((outcome) => {
+      if (unmountedRef.current) {
+        return;
+      }
+      switch (outcome.status) {
+        case 'manual-ios':
+          onOpenManualIosSave(outcome.blob, outcome.fileName);
+          break;
+        case 'shared':
+          setExportFeedback(
+            'Системное меню закрыто. Убедитесь, что файл сохранился, прежде чем отказываться от кадра.',
+          );
+          break;
+        case 'downloaded':
+          setExportFeedback(
+            'Загрузка файла запущена. Копия в памяти сохранена до вашего решения.',
+          );
+          break;
+        case 'cancelled':
+          setExportFeedback(null);
+          break;
+        case 'fallback-per-file':
+          setExportFeedback(outcome.reason);
+          break;
+        case 'error':
+          setExportFeedback(outcome.message);
+          break;
+      }
+    });
+  }, [env, onOpenManualIosSave, preparedFailureExport]);
+
+  // ===== РЕНДЕР ПЕРВОГО ЭКРАНА (ОНБОРДИНГ) =====
+  if (!onboardingDismissed) {
+    return (
+      <main className={styles.onboardingContainer} aria-label="Первый вход в GeoProof">
+        <div className={styles.onboardingInner}>
+          <header className={styles.onboardingHeader}>
+            <h1 className={styles.brandTitle}>GeoProof</h1>
+            <p className={styles.brandSubtitle}>
+              Локальная фотофиксация с отметкой времени и геопозиции на устройстве.
+            </p>
+          </header>
+
+          {env.isInAppBrowser && (
+            <section
+              className={styles.warningCard}
+              role="alert"
+              aria-label="Предупреждение о встроенном браузере"
+            >
+              <h2 className={styles.warningTitle}>
+                {`Открыто во встроенном браузере${
+                  env.inAppBrowserName ? ` (${env.inAppBrowserName})` : ''
+                }`}
+              </h2>
+              <p className={styles.warningText}>
+                Встроенные браузеры ограничивают доступ к камере, установке и локальному
+                хранилищу. Откройте ссылку GeoProof в Chrome или Safari.
+              </p>
+            </section>
+          )}
+
+          <section className={styles.card} aria-label="Разрешения и хранение">
+            <h2 className={styles.cardTitle}>Как это работает</h2>
+            <ul className={styles.infoList}>
+              <li>
+                <strong>Камера</strong> нужна для получения снимка прямо в браузере.
+              </li>
+              <li>
+                <strong>Геолокация</strong> используется только при активной камере для
+                отметки координат и точности на штампе.
+              </li>
+              <li>
+                <strong>Локальное хранение:</strong> фотографии остаются на вашем
+                устройстве в GeoProof и не отправляются на наш сервер. Чтобы перенести
+                снимок в системные «Фото» или отправить его, нажмите «Поделиться /
+                Сохранить».
+              </li>
+            </ul>
+          </section>
+
+          <section className={styles.card} aria-label="Настройка определения адреса">
+            <label
+              className={`${styles.switchRow} ${
+                !isGeoapifyReady ? styles.switchRowDisabled : ''
+              }`}
+            >
+              <span className={styles.switchLabelText}>Определять адрес</span>
+              <input
+                type="checkbox"
+                role="switch"
+                className={styles.switchInput}
+                checked={addressEnabled && isGeoapifyReady}
+                disabled={!isGeoapifyReady}
+                aria-checked={addressEnabled && isGeoapifyReady}
+                onChange={(event) => onToggleAddress(event.target.checked)}
+              />
+            </label>
+            <p className={styles.switchHint}>
+              По умолчанию выключено. При включении координаты кадра и ваш IP-адрес
+              передаются напрямую в сервис Geoapify для определения примерного адреса.
+              Сам снимок никуда не отправляется.
+            </p>
+            {!isGeoapifyReady && (
+              <p className={styles.disabledReason}>
+                Определение адреса отключено: в этой сборке не настроен ключ Geoapify.
+                Локальные координаты и точность продолжают работать как обычно.
+              </p>
+            )}
+          </section>
+
+          {!env.isStandalone && (
+            <section className={styles.card} aria-label="Установка на домашний экран">
+              <h2 className={styles.cardTitle}>Установите на главный экран</h2>
+              <p className={styles.cardText}>
+                Рекомендуем добавить GeoProof на главный экран и запускать с иконки до
+                первой рабочей съёмки. Обычная вкладка также остаётся доступной.
+              </p>
+
+              {swState.canPromptInstall && (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={onPromptInstall}
+                >
+                  Установить GeoProof
+                </button>
+              )}
+
+              <div className={styles.installBlock}>
+                <p className={styles.installStep}>
+                  <strong>Android (Chrome):</strong> откройте меню ⋮ → «Установить и
+                  создать ярлык» → «Установить». Пункт «Создать ярлык» может открыть
+                  обычную вкладку вместо приложения.
+                </p>
+                <p className={styles.installStep}>
+                  <strong>iPhone (Safari):</strong> нажмите «Поделиться» → «На экран
+                  Домой» → включите «Открывать как веб-приложение» → «Добавить».
+                </p>
+                <p className={styles.iosNote}>
+                  <strong>Важно для iPhone:</strong> история снимков во вкладке Safari и
+                  в приложении с иконки хранится раздельно. Данные обычной вкладки Safari
+                  могут быть очищены системой после 7 дней без использования — выгружайте
+                  важные снимки заранее.
+                </p>
+              </div>
+            </section>
+          )}
+
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={onDismissOnboarding}
+          >
+            Открыть камеру
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  // ===== РЕНДЕР ЭКРАНА ВИДОИСКАТЕЛЯ =====
+  const geoView = getGeoStatusView(liveGeo);
+  const geoBadgeToneClass =
+    geoView.tone === 'ok'
+      ? styles.statusBadgeOk
+      : geoView.tone === 'warn'
+        ? styles.statusBadgeWarn
+        : geoView.tone === 'error'
+          ? styles.statusBadgeError
+          : '';
+
+  const needsNoCoordsShortcut =
+    cameraStatus === 'ready' &&
+    !orientationPaused &&
+    liveGeo.status !== 'ready' &&
+    liveGeo.status !== 'low-accuracy';
+
+  const queueFull = pipelineState.queueCount >= pipelineState.maxQueueSize;
+  const saveStatusText =
+    pipelineState.queueCount > 0
+      ? `Сохраняем… (${pipelineState.queueCount}/${pipelineState.maxQueueSize})`
+      : pipelineState.isRecovering
+        ? 'Восстанавливаем незавершённые снимки…'
+        : pipelineState.statusMessage;
+
+  const pending = pipelineState.pendingConfirmation;
+
+  return (
+    <main className={styles.screen} aria-label="Камера GeoProof">
+      <div className={styles.viewportArea}>
+        <video
+          ref={videoRef}
+          className={`${styles.video} ${
+            cameraStatus === 'error' || cameraStatus === 'track-ended'
+              ? styles.videoHidden
+              : ''
+          }`}
+          playsInline
+          muted
+          autoPlay
+          onLoadedData={checkVideoReadiness}
+          onCanPlay={checkVideoReadiness}
+          onPlaying={checkVideoReadiness}
+          onResize={handleVideoResize}
+          onPause={checkVideoReadiness}
+          onEnded={() => setCameraStatus('track-ended')}
+        />
+
+        {flashVisible && <div className={styles.shutterFlash} aria-hidden="true" />}
+
+        {/* Верхняя панель контрастных статусов */}
+        <div className={styles.topOverlay}>
+          <div className={styles.statusRow}>
+            {/* Статус геолокации без aria-live, чтобы диктор не озвучивал каждый тик GPS */}
+            <div className={`${styles.statusBadge} ${geoBadgeToneClass}`}>
+              <span aria-hidden="true">{geoView.icon}</span>
+              <span>{geoView.label}</span>
+            </div>
+
+            {!env.isOnline && (
+              <div
+                className={`${styles.statusBadge} ${styles.statusBadgeOffline}`}
+                aria-label="Режим офлайн"
+              >
+                <span aria-hidden="true">⊘</span>
+                <span>Офлайн</span>
+              </div>
+            )}
+
+            {/* Статус сохранения и очереди с вежливым озвучиванием */}
+            <div role="status" aria-live="polite" className={styles.statusRow}>
+              {saveStatusText && (
+                <div className={styles.statusBadge}>
+                  <span aria-hidden="true">
+                    {pipelineState.queueCount > 0 ? '⏳' : '✓'}
+                  </span>
+                  <span>{saveStatusText}</span>
+                </div>
+              )}
+              {queueFull && (
+                <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
+                  <span aria-hidden="true">▲</span>
+                  <span>Очередь заполнена — подождите</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {pipelineState.dbUnavailable && (
+            <div className={styles.bannerNotice} role="alert">
+              История недоступна. Сохраняйте каждый снимок отдельно.
+            </div>
+          )}
+
+          {pipelineState.dbBlocked && (
+            <div className={styles.bannerNotice} role="alert">
+              Обновление базы данных ожидает закрытия другой вкладки GeoProof.
+            </div>
+          )}
+
+          {pipelineState.dbVersionChanged && (
+            <div className={styles.bannerNotice} role="alert">
+              База данных обновлена в другой вкладке. Перезагрузите GeoProof после
+              завершения сохранения.
+            </div>
+          )}
+
+          {pipelineState.unreadableDraftIds.length > 0 && (
+            <div className={styles.bannerNotice} role="status">
+              {`Не удалось восстановить повреждённый черновик (${pipelineState.unreadableDraftIds.length}). Остальные снимки работают как обычно.`}
+            </div>
+          )}
+
+          {needsNoCoordsShortcut && (
+            <div className={styles.statusActionBar}>
+              <button
+                type="button"
+                className={styles.compactActionButton}
+                disabled={!canCapture}
+                onClick={() => void executeCapture(true)}
+              >
+                Снять без координат
+              </button>
+              <button
+                type="button"
+                className={styles.compactActionButton}
+                onClick={handleRetryGeolocation}
+              >
+                Повторить
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Оверлей состояний камеры (запуск, пауза, ошибка, завершение трека) */}
+        {(cameraStatus === 'starting' ||
+          cameraStatus === 'paused-orientation' ||
+          cameraStatus === 'track-muted' ||
+          cameraStatus === 'track-ended' ||
+          cameraStatus === 'error') && (
+          <div className={styles.cameraStateOverlay}>
+            <div className={styles.cameraStateBox} role="status">
+              {cameraStatus === 'starting' && (
+                <>
+                  <h2 className={styles.cameraStateTitle}>Подключаем камеру</h2>
+                  <p className={styles.cameraStateMessage}>
+                    Ожидаем готовность видеопотока и первого кадра…
+                  </p>
+                </>
+              )}
+
+              {cameraStatus === 'paused-orientation' && (
+                <>
+                  <h2 className={styles.cameraStateTitle}>Обновляем ориентацию кадра</h2>
+                  <p className={styles.cameraStateMessage}>
+                    Подождите секунду, пока камера подстроит размеры изображения.
+                  </p>
+                </>
+              )}
+
+              {cameraStatus === 'track-muted' && (
+                <>
+                  <h2 className={styles.cameraStateTitle}>Видеопоток приостановлен</h2>
+                  <p className={styles.cameraStateMessage}>
+                    Ожидаем возобновления потока камеры. Вы также можете включить её
+                    заново.
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() => void startCamera()}
+                  >
+                    Включить камеру снова
+                  </button>
+                </>
+              )}
+
+              {cameraStatus === 'track-ended' && (
+                <>
+                  <h2 className={styles.cameraStateTitle}>Камера остановлена</h2>
+                  <p className={styles.cameraStateMessage}>
+                    Видеопоток был завершён системой или другим приложением.
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() => void startCamera()}
+                  >
+                    Включить камеру снова
+                  </button>
+                </>
+              )}
+
+              {cameraStatus === 'error' && cameraError && (
+                <>
+                  <h2 className={styles.cameraStateTitle}>
+                    {cameraError.kind === 'insecure-context'
+                      ? 'Требуется защищённое соединение HTTPS'
+                      : cameraError.kind === 'permission-denied'
+                        ? 'Нет доступа к камере'
+                        : cameraError.kind === 'device-busy'
+                          ? 'Камера занята'
+                          : cameraError.kind === 'not-found'
+                            ? 'Камера не найдена'
+                            : 'Не удалось включить камеру'}
+                  </h2>
+                  <p className={styles.cameraStateMessage}>{cameraError.message}</p>
+
+                  {cameraError.kind === 'permission-denied' && (
+                    <p className={styles.cameraStateHint}>
+                      {getPermissionRecoveryHint(env)}
+                    </p>
+                  )}
+
+                  {cameraError.kind !== 'insecure-context' && (
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      onClick={() => void startCamera()}
+                    >
+                      Повторить
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Нижняя (в ландшафте — боковая) панель управления */}
+      <nav className={styles.controlsBar} aria-label="Управление камерой">
+        <button
+          type="button"
+          className={styles.sideButton}
+          aria-label={
+            pipelineState.lastSavedPhoto
+              ? 'Открыть последний снимок'
+              : 'Открыть галерею'
+          }
+          onClick={() => {
+            if (pipelineState.lastSavedPhoto) {
+              onOpenLatestPhoto(pipelineState.lastSavedPhoto.metadata.id);
+            } else {
+              onNavigate('gallery');
+            }
+          }}
+        >
+          {thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt="Последний снимок"
+              className={styles.thumbImage}
+            />
+          ) : (
+            <span>Галерея</span>
+          )}
+        </button>
+
+        <button
+          ref={shutterButtonRef}
+          type="button"
+          className={styles.shutterButton}
+          aria-label="Сделать снимок"
+          disabled={!canCapture}
+          onClick={() => void executeCapture(false)}
+        >
+          <span className={styles.shutterInner} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          className={styles.sideButton}
+          aria-label="Настройки"
+          onClick={() => onNavigate('settings')}
+        >
+          <span>Настройки</span>
+        </button>
+      </nav>
+
+      {/* Модальный диалог подтверждения (низкая точность или нет свежей позиции) */}
+      {pending && (
+        <div className={styles.modalBackdrop}>
+          <div
+            className={styles.modalDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="geoproof-confirm-title"
+          >
+            {pending.previewUrl && (
+              <img
+                src={pending.previewUrl}
+                alt="Замороженный кадр перед подтверждением"
+                className={styles.previewFrame}
+              />
+            )}
+
+            {pending.reason === 'low-accuracy' ? (
+              <>
+                <h2 id="geoproof-confirm-title" className={styles.modalTitle}>
+                  Низкая точность координат
+                </h2>
+                <p className={styles.modalText}>
+                  {`Текущая погрешность составляет ±${Math.round(
+                    pending.evaluation.position?.accuracy ?? 0,
+                  )} м (порог ${CAPTURE_CONFIG.MAX_GOOD_ACCURACY_M} м). Вы можете подождать более точный сигнал или сохранить этот кадр с текущей точностью.`}
+                </p>
+                <div className={styles.modalActions}>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() =>
+                      void pipeline.confirmPendingCapture('accept-low-accuracy')
+                    }
+                  >
+                    {`Продолжить с ±${Math.round(
+                      pending.evaluation.position?.accuracy ?? 0,
+                    )} м`}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => pipeline.cancelPendingCapture()}
+                  >
+                    Подождать
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 id="geoproof-confirm-title" className={styles.modalTitle}>
+                  Свежие координаты недоступны
+                </h2>
+                <p className={styles.modalText}>
+                  {getNoPositionReasonText(pending.evaluation.status)} При съёмке без
+                  координат на штампе будет указано «Геопозиция недоступна».
+                </p>
+                <div className={styles.modalActions}>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() =>
+                      void pipeline.confirmPendingCapture('without-coords')
+                    }
+                  >
+                    Снять без координат
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => {
+                      pipeline.cancelPendingCapture();
+                      handleRetryGeolocation();
+                    }}
+                  >
+                    Повторить определение
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Постоянный модал сбоя хранения с экспортом из памяти, повтором и подтверждаемым отказом */}
+      {failure && (
+        <div className={styles.modalBackdrop}>
+          <div
+            className={styles.modalDialog}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="geoproof-failure-title"
+          >
+            {!confirmDiscardOpen ? (
+              <>
+                <h2 id="geoproof-failure-title" className={styles.modalTitle}>
+                  Снимок не сохранён. Не закрывайте приложение
+                </h2>
+                <p className={styles.modalText}>{failure.message}</p>
+
+                {exportFeedback && (
+                  <p className={styles.exportFeedback} role="status">
+                    {exportFeedback}
+                  </p>
+                )}
+
+                <div className={styles.modalActions}>
+                  {preparedFailureExport && (
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      onClick={handleFailureExport}
+                    >
+                      Экспортировать
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => void pipeline.retryFailure()}
+                  >
+                    Повторить запись
+                  </button>
+
+                  <button
+                    type="button"
+                    className={styles.dangerButton}
+                    onClick={() => setConfirmDiscardOpen(true)}
+                  >
+                    Не сохранять этот кадр
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 id="geoproof-failure-title" className={styles.modalTitle}>
+                  Удалить несохранённый кадр?
+                </h2>
+                <p className={styles.modalText}>
+                  Этот снимок не записан в галерею GeoProof. Если подтвердить отказ, его
+                  единственная копия в памяти и временный черновик будут удалены без
+                  возможности восстановления.
+                </p>
+                <div className={styles.modalActions}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => setConfirmDiscardOpen(false)}
+                  >
+                    Вернуться к снимку
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.dangerButton}
+                    onClick={() => {
+                      setConfirmDiscardOpen(false);
+                      void pipeline.discardFailureConfirmed();
+                    }}
+                  >
+                    Удалить и не сохранять
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0b1017"/>
+  <rect x="36" y="36" width="440" height="440" rx="84" fill="#131d2b" stroke="#22c55e" stroke-width="14"/>
+  <!-- Corner viewfinder brackets -->
+  <path d="M116 176 V128 H164" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M396 176 V128 H348" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M116 336 V384 H164" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M396 336 V384 H348" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Location pin silhouette -->
+  <path d="M256 144 C205 144 166 183 166 232 C166 296 256 376 256 376 C256 376 346 296 346 232 C346 183 307 144 256 144 Z" fill="#22c55e"/>
+  <!-- Inner aperture circle -->
+  <circle cx="256" cy="230" r="44" fill="#0b1017"/>
+  <circle cx="256" cy="230" r="18" fill="#f8fafc"/>
+</svg>
