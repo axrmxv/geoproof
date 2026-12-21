@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ATTRIBUTION, CAPTURE_CONFIG, DB_VERSION } from '../../config/constants';
 import {
+  buildSelectionKey,
   exportSingleFallback,
+  isPreparedExportMatching,
   prepareExport,
   sharePreparedFiles,
   validateExportBatch,
@@ -29,10 +31,23 @@ export interface SettingsScreenProps {
   isGeoapifyReady: boolean;
   swState: SwUpdateState;
   galleryRevision: number;
+  addressSaveError?: string | null;
+  onRetrySaveAddress?: () => void;
   onToggleAddress: (enabled: boolean) => void;
   onPromptInstall: () => void;
   onRequestUpdate: () => void;
+  onRepairOfflineCache?: () => void;
   onOpenManualIosSave: (blob: Blob, fileName: string) => void;
+}
+
+interface FallbackBatchItem {
+  photoId: string;
+  file: File;
+}
+
+interface FallbackBatchState {
+  selectionKey: string;
+  items: FallbackBatchItem[];
 }
 
 function formatBytes(bytes: number): string {
@@ -62,9 +77,12 @@ export function SettingsScreen({
   isGeoapifyReady,
   swState,
   galleryRevision,
+  addressSaveError,
+  onRetrySaveAddress,
   onToggleAddress,
   onPromptInstall,
   onRequestUpdate,
+  onRepairOfflineCache,
   onOpenManualIosSave,
 }: SettingsScreenProps) {
   const addressSwitchId = useId();
@@ -79,7 +97,39 @@ export function SettingsScreen({
   const [preparedBatch, setPreparedBatch] = useState<PreparedExport | null>(null);
   const [isPreparingBatch, setIsPreparingBatch] = useState(false);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
-  const [fallbackFiles, setFallbackFiles] = useState<File[] | null>(null);
+  const [fallbackBatch, setFallbackBatch] = useState<FallbackBatchState | null>(null);
+
+  const prepVersionRef = useRef(0);
+  const inFlightPrepKeyRef = useRef<string | null>(null);
+  const selectedIdsKeyRef = useRef('');
+  const unmountedRef = useRef(false);
+  const photosRef = useRef<PhotoMetadata[]>(photos);
+  photosRef.current = photos;
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
+  const invalidateBatchPreparation = useCallback(
+    (options?: { keepMessage?: boolean }) => {
+      prepVersionRef.current += 1;
+      inFlightPrepKeyRef.current = null;
+      setIsPreparingBatch(false);
+      setPreparedBatch(null);
+      setFallbackBatch(null);
+      if (!options?.keepMessage) {
+        setExportMessage(null);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      prepVersionRef.current += 1;
+      inFlightPrepKeyRef.current = null;
+    };
+  }, []);
 
   const refreshStorageInfo = useCallback(async () => {
     const estimate = await getStorageEstimate();
@@ -101,12 +151,15 @@ export function SettingsScreen({
   }, [galleryRevision]);
 
   useEffect(() => {
+    invalidateBatchPreparation();
+
     if (dbUnavailable) {
+      photosRef.current = [];
+      selectedIdsRef.current = new Set();
+      selectedIdsKeyRef.current = '';
       setHistoryStats(null);
       setPhotos([]);
       setSelectedIds(new Set());
-      setPreparedBatch(null);
-      setFallbackFiles(null);
       return;
     }
 
@@ -117,27 +170,34 @@ export function SettingsScreen({
           db.getHistoryStats(),
           db.getAllPhotoMetadata(),
         ]);
-        if (cancelled) {
+        if (cancelled || unmountedRef.current) {
           return;
         }
+        const validIds = new Set(allMeta.map((m) => m.id));
+        const nextSelected = new Set<string>();
+        for (const id of selectedIdsRef.current) {
+          if (validIds.has(id)) {
+            nextSelected.add(id);
+          }
+        }
+        photosRef.current = allMeta;
+        selectedIdsRef.current = nextSelected;
+        selectedIdsKeyRef.current = buildSelectionKey(
+          allMeta.filter((m) => nextSelected.has(m.id)).map((m) => m.id),
+        );
+        invalidateBatchPreparation();
         setHistoryStats(stats);
         setPhotos(allMeta);
-        setSelectedIds((prev) => {
-          const validIds = new Set(allMeta.map((m) => m.id));
-          const next = new Set<string>();
-          for (const id of prev) {
-            if (validIds.has(id)) {
-              next.add(id);
-            }
-          }
-          return next;
-        });
-        setPreparedBatch(null);
-        setFallbackFiles(null);
+        setSelectedIds(nextSelected);
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !unmountedRef.current) {
+          photosRef.current = [];
+          selectedIdsRef.current = new Set();
+          selectedIdsKeyRef.current = '';
+          invalidateBatchPreparation();
           setHistoryStats(null);
           setPhotos([]);
+          setSelectedIds(new Set());
         }
       }
     })();
@@ -145,7 +205,7 @@ export function SettingsScreen({
     return () => {
       cancelled = true;
     };
-  }, [db, dbUnavailable, galleryRevision]);
+  }, [db, dbUnavailable, galleryRevision, invalidateBatchPreparation]);
 
   const handleRequestPersist = async () => {
     if (isRequestingPersist) {
@@ -175,57 +235,117 @@ export function SettingsScreen({
     [photos, selectedIds],
   );
 
+  const currentSelectedIds = useMemo(
+    () => selectedPhotos.map((item) => item.id),
+    [selectedPhotos],
+  );
+
+  const currentSelectionKey = useMemo(
+    () => buildSelectionKey(currentSelectedIds),
+    [currentSelectedIds],
+  );
+
+  selectedIdsKeyRef.current = currentSelectionKey;
+
+  const hasValidPreparedBatch = useMemo(
+    () => isPreparedExportMatching(preparedBatch, currentSelectedIds),
+    [preparedBatch, currentSelectedIds],
+  );
+
   const batchValidation = useMemo(
     () => validateExportBatch(selectedPhotos),
     [selectedPhotos],
   );
 
   const togglePhotoSelection = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-    setPreparedBatch(null);
-    setFallbackFiles(null);
-    setExportMessage(null);
+    const next = new Set(selectedIdsRef.current);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    selectedIdsRef.current = next;
+    selectedIdsKeyRef.current = buildSelectionKey(
+      photosRef.current.filter((item) => next.has(item.id)).map((item) => item.id),
+    );
+    setSelectedIds(next);
+    invalidateBatchPreparation();
   };
 
   const clearSelection = () => {
-    setSelectedIds(new Set());
-    setPreparedBatch(null);
-    setFallbackFiles(null);
-    setExportMessage(null);
+    const emptySet = new Set<string>();
+    selectedIdsRef.current = emptySet;
+    selectedIdsKeyRef.current = '';
+    setSelectedIds(emptySet);
+    invalidateBatchPreparation();
   };
 
   const handlePrepareBatch = async () => {
-    if (!batchValidation.ok || isPreparingBatch) {
+    const targetPhotos = photosRef.current.filter((item) =>
+      selectedIdsRef.current.has(item.id),
+    );
+    const targetIds = targetPhotos.map((item) => item.id);
+    const targetKey = buildSelectionKey(targetIds);
+    const validation = validateExportBatch(targetPhotos);
+
+    if (!validation.ok) {
       return;
     }
+    if (isPreparingBatch && inFlightPrepKeyRef.current === targetKey) {
+      return;
+    }
+
+    const myVersion = ++prepVersionRef.current;
+    inFlightPrepKeyRef.current = targetKey;
     setIsPreparingBatch(true);
+    setPreparedBatch(null);
+    setFallbackBatch(null);
     setExportMessage(null);
-    setFallbackFiles(null);
+
+    const isStale = (): boolean =>
+      unmountedRef.current ||
+      prepVersionRef.current !== myVersion ||
+      selectedIdsKeyRef.current !== targetKey;
+
     try {
-      const entries: Array<{ blob: Blob; fileName: string }> = [];
-      for (const item of selectedPhotos) {
-        const blob = await db.getImageBlob(item.id);
-        if (blob) {
-          entries.push({ blob, fileName: item.fileName });
+      const entries: Array<{ id: string; blob: Blob; fileName: string }> = [];
+      for (const item of targetPhotos) {
+        if (isStale()) {
+          return;
         }
+        const blob = await db.getImageBlob(item.id);
+        if (isStale()) {
+          return;
+        }
+        if (!blob) {
+          setExportMessage(
+            'Один из выбранных снимков больше недоступен. Обновите выбор и повторите подготовку.',
+          );
+          setPreparedBatch(null);
+          setFallbackBatch(null);
+          return;
+        }
+        entries.push({ id: item.id, blob, fileName: item.fileName });
       }
-      if (entries.length === 0) {
-        setExportMessage('Не удалось загрузить выбранные JPEG из хранилища.');
-        setPreparedBatch(null);
+
+      if (isStale()) {
         return;
       }
+
       const prepared = prepareExport(entries);
+      if (!isPreparedExportMatching(prepared, targetIds) || isStale()) {
+        return;
+      }
+
       setPreparedBatch(prepared);
       if (!prepared.canShareFiles && prepared.files.length > 1) {
-        setFallbackFiles(prepared.files);
+        setFallbackBatch({
+          selectionKey: targetKey,
+          items: prepared.files.map((file, index) => ({
+            photoId: prepared.photoIds[index],
+            file,
+          })),
+        });
         setExportMessage(
           'Отправка нескольких файлов сразу не поддерживается в этом браузере. Сохраните файлы по одному ниже.',
         );
@@ -235,18 +355,37 @@ export function SettingsScreen({
         );
       }
     } catch {
+      if (isStale()) {
+        return;
+      }
       setExportMessage('Ошибка при подготовке пакета экспорта.');
       setPreparedBatch(null);
+      setFallbackBatch(null);
     } finally {
-      setIsPreparingBatch(false);
+      if (!unmountedRef.current && prepVersionRef.current === myVersion) {
+        inFlightPrepKeyRef.current = null;
+        setIsPreparingBatch(false);
+      }
     }
   };
 
   const handleShareBatch = () => {
-    if (!preparedBatch) {
+    const liveSelectedIds = photosRef.current
+      .filter((item) => selectedIdsRef.current.has(item.id))
+      .map((item) => item.id);
+
+    if (!isPreparedExportMatching(preparedBatch, liveSelectedIds) || !preparedBatch) {
+      invalidateBatchPreparation({ keepMessage: true });
+      setExportMessage('Выбор снимков изменился. Подготовьте пакет заново.');
       return;
     }
-    void sharePreparedFiles(preparedBatch, env).then((outcome) => {
+
+    const prepared = preparedBatch;
+    // Вызываем sharePreparedFiles напрямую из обработчика клика без предшествующего await.
+    void sharePreparedFiles(prepared, env).then((outcome) => {
+      if (unmountedRef.current) {
+        return;
+      }
       switch (outcome.status) {
         case 'shared':
           setExportMessage(
@@ -254,7 +393,9 @@ export function SettingsScreen({
           );
           break;
         case 'cancelled':
-          setExportMessage(null);
+          if (selectedIdsKeyRef.current === prepared.selectionKey) {
+            setExportMessage(null);
+          }
           break;
         case 'downloaded':
           setExportMessage(
@@ -265,7 +406,16 @@ export function SettingsScreen({
           onOpenManualIosSave(outcome.blob, outcome.fileName);
           break;
         case 'fallback-per-file':
-          setFallbackFiles(preparedBatch.files);
+          if (selectedIdsKeyRef.current !== prepared.selectionKey) {
+            return;
+          }
+          setFallbackBatch({
+            selectionKey: prepared.selectionKey,
+            items: prepared.files.map((file, index) => ({
+              photoId: prepared.photoIds[index],
+              file,
+            })),
+          });
           setExportMessage(outcome.reason);
           break;
         case 'error':
@@ -275,13 +425,22 @@ export function SettingsScreen({
     });
   };
 
-  const handleSingleFallback = (file: File) => {
-    const outcome = exportSingleFallback(file, file.name, env);
+  const handleSingleFallback = (entry: FallbackBatchItem) => {
+    if (
+      !fallbackBatch ||
+      fallbackBatch.selectionKey !== selectedIdsKeyRef.current ||
+      !selectedIdsRef.current.has(entry.photoId)
+    ) {
+      invalidateBatchPreparation({ keepMessage: true });
+      setExportMessage('Выбор снимков изменился. Подготовьте пакет заново.');
+      return;
+    }
+    const outcome = exportSingleFallback(entry.file, entry.file.name, env);
     if (outcome.status === 'manual-ios') {
       onOpenManualIosSave(outcome.blob, outcome.fileName);
     } else if (outcome.status === 'downloaded') {
       setExportMessage(
-        `Загрузка ${file.name} запущена. Локальная копия остаётся в GeoProof.`,
+        `Загрузка ${entry.file.name} запущена. Локальная копия остаётся в GeoProof.`,
       );
     } else if (outcome.status === 'error') {
       setExportMessage(outcome.message);
@@ -316,6 +475,26 @@ export function SettingsScreen({
 
   const effectiveAddressChecked = isGeoapifyReady && addressEnabled;
 
+  const offlineStatus =
+    swState.offlineStatus ?? (swState.offlineReady ? 'ready' : 'pending');
+
+  const offlineStatusLabel = useMemo(() => {
+    switch (offlineStatus) {
+      case 'ready':
+        return 'Готово к автономному запуску';
+      case 'incomplete':
+        return 'Офлайн-кеш неполный — автономный запуск не гарантирован';
+      case 'error':
+        return 'Ошибка регистрации сервис-воркера — автономный запуск недоступен';
+      case 'unsupported':
+        return 'Сервис-воркер не поддерживается в этом браузере';
+      case 'checking':
+      case 'pending':
+      default:
+        return 'Ожидает активации сервис-воркера';
+    }
+  }, [offlineStatus]);
+
   return (
     <section className={styles.screen} aria-label="Настройки приложения">
       <h1 className={styles.heading}>Настройки</h1>
@@ -344,6 +523,23 @@ export function SettingsScreen({
         {!isGeoapifyReady ? (
           <div className={styles.warningBox} role="status">
             Ключ Geoapify не задан в сборке — работает полностью локальный режим.
+          </div>
+        ) : null}
+
+        {addressSaveError ? (
+          <div className={styles.errorBox} role="alert">
+            <span>{addressSaveError}</span>
+            {onRetrySaveAddress ? (
+              <div className={styles.actionsRow}>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={onRetrySaveAddress}
+                >
+                  Повторить сохранение настройки
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -513,7 +709,9 @@ export function SettingsScreen({
                   : `Подготовить пакет (${selectedPhotos.length})`}
               </button>
 
-              {preparedBatch && (preparedBatch.canShareFiles || preparedBatch.files.length === 1) ? (
+              {hasValidPreparedBatch &&
+              preparedBatch &&
+              (preparedBatch.canShareFiles || preparedBatch.files.length === 1) ? (
                 <button
                   type="button"
                   className={styles.primaryBtn}
@@ -540,16 +738,18 @@ export function SettingsScreen({
               </div>
             ) : null}
 
-            {fallbackFiles && fallbackFiles.length > 0 ? (
+            {fallbackBatch &&
+            fallbackBatch.selectionKey === currentSelectionKey &&
+            fallbackBatch.items.length > 0 ? (
               <div className={styles.fallbackList}>
                 <p className={styles.text}>Поштучное сохранение:</p>
-                {fallbackFiles.map((file) => (
-                  <div key={file.name} className={styles.fallbackRow}>
-                    <span className={styles.exportItemName}>{file.name}</span>
+                {fallbackBatch.items.map((entry) => (
+                  <div key={entry.photoId} className={styles.fallbackRow}>
+                    <span className={styles.exportItemName}>{entry.file.name}</span>
                     <button
                       type="button"
                       className={styles.secondaryBtn}
-                      onClick={() => handleSingleFallback(file)}
+                      onClick={() => handleSingleFallback(entry)}
                     >
                       Сохранить
                     </button>
@@ -628,11 +828,7 @@ export function SettingsScreen({
 
         <dl className={styles.statsList}>
           <dt className={styles.statsTerm}>Офлайн-оболочка</dt>
-          <dd className={styles.statsValue}>
-            {swState.offlineReady
-              ? 'Готово к автономному запуску'
-              : 'Ожидает активации сервис-воркера'}
-          </dd>
+          <dd className={styles.statsValue}>{offlineStatusLabel}</dd>
 
           <dt className={styles.statsTerm}>Состояние сети</dt>
           <dd className={styles.statsValue}>
@@ -647,6 +843,39 @@ export function SettingsScreen({
           <dt className={styles.statsTerm}>Схема локальной БД</dt>
           <dd className={styles.statsValue}>v{DB_VERSION}</dd>
         </dl>
+
+        {offlineStatus === 'incomplete' ? (
+          <>
+            <div className={styles.warningBox} role="alert">
+              {swState.offlineCacheWarning ??
+                'Часть файлов оболочки отсутствует в офлайн-кеше. Сохранённые фотографии в GeoProof не затронуты — восстановите кеш при наличии сети.'}
+            </div>
+            <div className={styles.actionsRow}>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                disabled={!env.isOnline || Boolean(swState.isRepairingCache)}
+                onClick={() => onRepairOfflineCache?.()}
+              >
+                {swState.isRepairingCache
+                  ? 'Восстановление…'
+                  : 'Восстановить офлайн-кеш'}
+              </button>
+            </div>
+          </>
+        ) : null}
+
+        {offlineStatus === 'error' && swState.registerError ? (
+          <div className={styles.errorBox} role="alert">
+            {swState.registerError}
+          </div>
+        ) : null}
+
+        {offlineStatus === 'ready' && swState.needRefresh ? (
+          <div className={styles.infoBox} role="status">
+            Доступна новая версия оболочки — текущая версия работает офлайн.
+          </div>
+        ) : null}
 
         {swState.needRefresh ? (
           <div className={styles.actionsRow}>

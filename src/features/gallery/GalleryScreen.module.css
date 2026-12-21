@@ -1,5 +1,8 @@
 .screen {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -9,6 +12,10 @@
   padding-left: calc(16px + env(safe-area-inset-left, 0px));
   padding-right: calc(16px + env(safe-area-inset-right, 0px));
   gap: 16px;
+}
+
+.screen > * {
+  flex-shrink: 0;
 }
 
 .header {
@@ -310,6 +317,7 @@
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
+  overflow: hidden;
   padding-top: env(safe-area-inset-top, 0px);
   padding-right: env(safe-area-inset-right, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -325,6 +333,14 @@
   background-color: var(--gp-surface, #131d2b);
   border-bottom: 1px solid var(--gp-border, #26364d);
   flex-shrink: 0;
+}
+
+.viewerBody {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .viewerCounter {
@@ -359,8 +375,9 @@
 }
 
 .viewerStage {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   position: relative;
   background-color: #05080d;
   overflow: auto;
@@ -388,6 +405,16 @@
   height: auto;
 }
 
+.viewerSidebar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 46%;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--gp-surface, #131d2b);
+}
+
 .viewerNavRow {
   display: flex;
   align-items: center;
@@ -400,15 +427,25 @@
 }
 
 .viewerDetails {
-  padding: 12px 16px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 14px;
   background-color: var(--gp-surface, #131d2b);
   border-top: 1px solid var(--gp-border, #26364d);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 36vh;
+  overflow: hidden;
+}
+
+.viewerMetaScroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  flex-shrink: 0;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .detailList {
@@ -439,6 +476,7 @@
 }
 
 .viewerActions {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -447,6 +485,68 @@
 
 .viewerActions > button {
   flex: 1 1 130px;
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .viewerTopBar {
+    padding: 4px 12px;
+  }
+
+  .viewerBody {
+    flex-direction: row;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .viewerStage {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .viewerSidebar {
+    width: clamp(270px, 38vw, 360px);
+    max-height: none;
+    height: 100%;
+    border-left: 1px solid var(--gp-border, #26364d);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .viewerNavRow {
+    padding: 6px 10px;
+    border-top: none;
+    border-bottom: 1px solid var(--gp-border, #26364d);
+  }
+
+  .viewerNavRow > button {
+    padding: 0 10px;
+  }
+
+  .viewerDetails {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 8px 10px;
+    border-top: none;
+    gap: 6px;
+  }
+
+  .viewerActions {
+    gap: 6px;
+    padding-top: 4px;
+  }
+
+  .viewerActions > button {
+    flex: 1 1 108px;
+    padding: 0 10px;
+  }
+
+  .viewerActions > button:first-child {
+    flex: 1 1 100%;
+  }
 }
 
 .confirmBackdrop {
@@ -463,6 +563,8 @@
 .confirmDialog {
   width: 100%;
   max-width: 440px;
+  max-height: 100%;
+  overflow-y: auto;
   padding: 20px;
   border-radius: var(--gp-radius-lg, 16px);
   background-color: var(--gp-surface, #131d2b);

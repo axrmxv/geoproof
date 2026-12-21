@@ -70,6 +70,8 @@ function createBasePipelineState(
     queueCount: 0,
     maxQueueSize: CAPTURE_CONFIG.MAX_QUEUE_SIZE,
     isCapturingCanvas: false,
+    isCanvasBusy: false,
+    isUpdateInProgress: false,
     isRecovering: false,
     dbUnavailable: false,
     dbBlocked: false,
@@ -86,6 +88,8 @@ function createBasePipelineState(
 function createBaseSwState(overrides?: Partial<SwUpdateState>): SwUpdateState {
   return {
     offlineReady: false,
+    offlineStatus: 'pending',
+    registerError: null,
     needRefresh: false,
     isUpdating: false,
     updateBlockedReason: null,
@@ -104,6 +108,7 @@ function createMockPipeline() {
     getState: vi.fn(() => createBasePipelineState()),
     subscribe: vi.fn(() => () => undefined),
     isBusy: vi.fn(() => false),
+    setUpdateInProgress: vi.fn(),
     setAddressEnabled: vi.fn(),
     setDbStatus: vi.fn(),
     refreshLastSavedPhoto: vi.fn().mockResolvedValue(undefined),
@@ -298,6 +303,7 @@ describe('CameraScreen', () => {
 
       await waitFor(() => {
         expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
       });
 
       const video = container.querySelector('video') as HTMLVideoElement;
@@ -527,6 +533,10 @@ describe('CameraScreen', () => {
         }),
       });
 
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
       expect(
         screen.getByText(/Снимок не сохранён\. Не закрывайте приложение/i),
       ).toBeInTheDocument();
@@ -556,6 +566,226 @@ describe('CameraScreen', () => {
         screen.getByRole('button', { name: 'Удалить и не сохранять' }),
       );
       expect(mockPipeline.discardFailureConfirmed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Регрессии дефектов 1, 3, 4 и 6', () => {
+    it('блокирует спуск и показывает статус обновления при swState.isUpdating === true (дефект 1)', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const { container } = renderCameraScreen({
+        onboardingDismissed: true,
+        swState: createBaseSwState({ isUpdating: true }),
+      });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+      expect(shutter).toBeDisabled();
+      expect(
+        screen.getByText('Идёт обновление приложения…'),
+      ).toBeInTheDocument();
+    });
+
+    it('блокирует спуск и показывает статус обновления при pipelineState.isUpdateInProgress === true (дефект 1)', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const { container } = renderCameraScreen({
+        onboardingDismissed: true,
+        pipelineState: createBasePipelineState({ isUpdateInProgress: true }),
+      });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+      expect(shutter).toBeDisabled();
+      expect(
+        screen.getByText('Идёт обновление приложения…'),
+      ).toBeInTheDocument();
+    });
+
+    it('блокирует спуск и показывает «Обрабатываем кадр…» при isCanvasBusy === true даже при isCapturingCanvas === false (дефект 4)', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const { container } = renderCameraScreen({
+        onboardingDismissed: true,
+        pipelineState: createBasePipelineState({
+          isCapturingCanvas: false,
+          isCanvasBusy: true,
+        }),
+      });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+      expect(shutter).toBeDisabled();
+      expect(screen.getByText('Обрабатываем кадр…')).toBeInTheDocument();
+    });
+
+    it('показывает заметную обратную связь при отказе captureFromVideo с rejected-busy (дефект 4)', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const mockPipeline = createMockPipeline();
+      mockPipeline.captureFromVideo.mockResolvedValue('rejected-busy');
+
+      const { container } = renderCameraScreen({
+        onboardingDismissed: true,
+        pipeline: mockPipeline,
+      });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+      await waitFor(() => {
+        expect(shutter).not.toBeDisabled();
+      });
+
+      fireEvent.click(shutter);
+
+      expect(
+        await screen.findByText(
+          'Кадр не принят: идёт обработка предыдущего снимка',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it('отображает ошибку сохранения настройки адреса с role="alert" и кнопкой повтора на онбординге (дефект 3)', () => {
+      const onRetrySaveAddress = vi.fn();
+
+      renderCameraScreen({
+        onboardingDismissed: false,
+        addressEnabled: false,
+        isGeoapifyReady: true,
+        addressSaveError:
+          'Не удалось сохранить отключение адреса в базе данных.',
+        onRetrySaveAddress,
+      });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(
+        'Не удалось сохранить отключение адреса в базе данных.',
+      );
+
+      const retryBtn = screen.getByRole('button', {
+        name: 'Повторить сохранение',
+      });
+      fireEvent.click(retryBtn);
+      expect(onRetrySaveAddress).toHaveBeenCalledTimes(1);
+    });
+
+    it('размещает кнопку «Открыть камеру» в DOM до карточек информации, адреса и установки (дефект 6)', () => {
+      renderCameraScreen({
+        onboardingDismissed: false,
+        env: createBaseEnv({ isStandalone: false }),
+      });
+
+      const openBtn = screen.getByRole('button', { name: 'Открыть камеру' });
+      const infoCard = screen.getByRole('region', {
+        name: 'Разрешения и хранение',
+      });
+      const addressCard = screen.getByRole('region', {
+        name: 'Настройка определения адреса',
+      });
+      const installCard = screen.getByRole('region', {
+        name: 'Установка на домашний экран',
+      });
+
+      expect(
+        openBtn.compareDocumentPosition(infoCard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        openBtn.compareDocumentPosition(addressCard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        openBtn.compareDocumentPosition(installCard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it('при наличии failure показывает в статусной строке «Снимок не сохранён» и никогда не показывает «Сохраняем…» или «✓» (раунд 2 · дефект 2)', async () => {
+      const { stream } = createMockStream();
+      getUserMediaMock.mockResolvedValue(stream);
+
+      const failureItem = {
+        id: 'fail-status-bar-1',
+        stage: 'lock' as const,
+        errorName: 'SecurityError',
+        message: 'Не удалось получить блокировку локального хранилища.',
+        isQuotaError: false,
+        draftSavedInDb: false,
+        finalJpegBlob: new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+        thumbnailBlob: new Blob(['thumb-bytes'], { type: 'image/jpeg' }),
+        cleanBlob: new Blob(['png-bytes'], { type: 'image/png' }),
+        metadata: null,
+        draftRecord: null,
+        fileName: 'GeoProof_20261221_180000_000.jpg',
+      };
+
+      const { container, rerender, props } = renderCameraScreen({
+        onboardingDismissed: true,
+        pipelineState: createBasePipelineState({
+          statusMessage: 'Сохраняем…',
+          failure: failureItem,
+        }),
+      });
+
+      await waitFor(() => {
+        expect(watchPositionMock).toHaveBeenCalledTimes(1);
+      });
+
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+
+      const statusBar = screen.getByRole('status');
+      expect(statusBar).toHaveTextContent('Снимок не сохранён');
+      expect(statusBar).not.toHaveTextContent('Сохраняем…');
+      expect(statusBar).not.toHaveTextContent('✓');
+      expect(screen.queryByText(/Сохраняем…/)).not.toBeInTheDocument();
+
+      rerender(
+        <CameraScreen
+          {...props}
+          pipelineState={createBasePipelineState({
+            statusMessage: 'Сохранено в GeoProof',
+            failure: failureItem,
+          })}
+        />,
+      );
+
+      expect(statusBar).toHaveTextContent('Снимок не сохранён');
+      expect(statusBar).not.toHaveTextContent('Сохраняем…');
+      expect(statusBar).not.toHaveTextContent('✓');
     });
   });
 });

@@ -7,6 +7,13 @@ import { detectEnvironment } from '../platform/environment';
 import { isGeoapifyConfigured } from '../platform/geoapify';
 import { requestPersistentStorage } from '../platform/storage-info';
 import { SwUpdateController } from '../pwa/updater';
+import {
+  ADDRESS_CONSENT_STORAGE_KEY,
+  CONSENT_ENABLE_FAILED_WARNING,
+  CONSENT_REVOCATION_PENDING_SYNC_WARNING,
+  ConsentSessionManager,
+  parseLocalConsentMarker,
+} from '../storage/consent';
 import { GeoProofDB } from '../storage/db';
 import { CrossTabSync, getTabId, type SyncEvent } from '../storage/locks';
 import type {
@@ -23,6 +30,7 @@ interface AppRuntime {
   sync: CrossTabSync;
   pipeline: CapturePipeline;
   swController: SwUpdateController;
+  consentSession: ConsentSessionManager;
 }
 
 interface ManualIosSavePayload {
@@ -45,6 +53,7 @@ export function App() {
   const [screen, setScreen] = useState<ScreenId>('camera');
   const [env, setEnv] = useState<EnvironmentInfo>(() => detectEnvironment());
   const [addressEnabled, setAddressEnabled] = useState(false);
+  const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [galleryRevision, setGalleryRevision] = useState(0);
   const [initialSelectedPhotoId, setInitialSelectedPhotoId] = useState<string | null>(
@@ -54,9 +63,13 @@ export function App() {
     null,
   );
 
+  const lastRequestedAddressRef = useRef(false);
+
   const [pipelineState, setPipelineState] = useState<PipelineState | null>(null);
   const [swState, setSwState] = useState<SwUpdateState>({
     offlineReady: false,
+    offlineStatus: 'checking',
+    registerError: null,
     needRefresh: false,
     isUpdating: false,
     updateBlockedReason: null,
@@ -64,11 +77,19 @@ export function App() {
   });
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
+  }, [screen, onboardingDismissed]);
+
+  useEffect(() => {
     let disposed = false;
     let closeDbWhenIdle = false;
 
     const sync = new CrossTabSync();
+    const consentSession = new ConsentSessionManager();
     let pipelineRefLocal: CapturePipeline | null = null;
+    let syncEffectiveConsentFn: () => Promise<void> = async () => undefined;
 
     const db = new GeoProofDB({
       onVersionChange: () => {
@@ -91,18 +112,61 @@ export function App() {
       },
     });
 
-    const pipeline = new CapturePipeline({ db, sync });
+    const pipeline = new CapturePipeline({
+      db,
+      sync,
+      verifyAddressConsent: () =>
+        consentSession.verifyForGeocode(db, isGeoapifyReady),
+      onConsentRevoked: () => {
+        if (disposed) {
+          return;
+        }
+        consentSession.markExternalRevocation();
+        lastRequestedAddressRef.current = false;
+        setAddressEnabled(false);
+        void syncEffectiveConsentFn();
+      },
+    });
     pipelineRefLocal = pipeline;
 
     const swController = new SwUpdateController({
       sync,
       isLocallyBusy: () => pipeline.isBusy(),
+      onUpdateLockChange: (updating) => {
+        pipeline.setUpdateInProgress(updating);
+      },
       onBeforeReload: () => {
         db.close();
       },
     });
 
-    const currentRuntime: AppRuntime = { db, sync, pipeline, swController };
+    const syncEffectiveConsent = async (): Promise<void> => {
+      const result = await consentSession.syncAndHealConsent(
+        db,
+        isGeoapifyReady,
+        { dbUnavailable: pipeline.getState().dbUnavailable },
+      );
+      if (disposed || result.superseded) {
+        return;
+      }
+      setAddressEnabled(result.addressEnabled);
+      pipeline.setAddressEnabled(result.addressEnabled, false);
+      if (result.pendingSync) {
+        lastRequestedAddressRef.current = false;
+        setAddressSaveError(result.warningMessage);
+      } else if (!result.indeterminate) {
+        setAddressSaveError(result.warningMessage);
+      }
+    };
+    syncEffectiveConsentFn = syncEffectiveConsent;
+
+    const currentRuntime: AppRuntime = {
+      db,
+      sync,
+      pipeline,
+      swController,
+      consentSession,
+    };
     runtimeRef.current = currentRuntime;
     setRuntime(currentRuntime);
     setPipelineState(pipeline.getState());
@@ -144,8 +208,15 @@ export function App() {
         return;
       }
       if (event.type === 'consent-changed') {
-        const effective = isGeoapifyReady ? event.addressEnabled : false;
-        setAddressEnabled(effective);
+        if (!event.addressEnabled || !isGeoapifyReady) {
+          consentSession.markExternalRevocation();
+          lastRequestedAddressRef.current = false;
+          setAddressEnabled(false);
+          pipeline.setAddressEnabled(false, false);
+          void syncEffectiveConsent();
+        } else {
+          void syncEffectiveConsent();
+        }
       } else if (event.type === 'gallery-updated') {
         setGalleryRevision((rev) => rev + 1);
         if (!pipeline.getState().dbUnavailable) {
@@ -153,6 +224,30 @@ export function App() {
         }
       }
     });
+
+    const handleStorageEvent = (event: StorageEvent): void => {
+      if (disposed) {
+        return;
+      }
+      if (event.key !== null && event.key !== ADDRESS_CONSENT_STORAGE_KEY) {
+        return;
+      }
+      if (event.key === ADDRESS_CONSENT_STORAGE_KEY) {
+        const marker = parseLocalConsentMarker(event.newValue);
+        if (marker && (marker.forceDisabled || !marker.addressEnabled)) {
+          consentSession.markExternalRevocation();
+          lastRequestedAddressRef.current = false;
+          setAddressEnabled(false);
+          pipeline.setAddressEnabled(false, false);
+          if (marker.forceDisabled) {
+            setAddressSaveError(CONSENT_REVOCATION_PENDING_SYNC_WARNING);
+          }
+          void syncEffectiveConsent();
+          return;
+        }
+      }
+      void syncEffectiveConsent();
+    };
 
     const handleOnlineStatus = (): void => {
       if (disposed) {
@@ -169,12 +264,14 @@ export function App() {
         return;
       }
       if (!pipeline.getState().dbUnavailable) {
+        void syncEffectiveConsent();
         void pipeline.recoverDrafts();
       }
     };
 
     window.addEventListener('online', handleOnlineStatus);
     window.addEventListener('offline', handleOnlineStatus);
+    window.addEventListener('storage', handleStorageEvent);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     swController.start();
@@ -192,14 +289,14 @@ export function App() {
           if (disposed) {
             return;
           }
-          const effectiveAddress = isGeoapifyReady
-            ? settings.addressEnabled
-            : false;
-          setAddressEnabled(effectiveAddress);
           setOnboardingDismissed(settings.onboardingDismissed);
-          pipeline.setAddressEnabled(effectiveAddress, false);
         } catch {
-          // Оставляем безопасные значения по умолчанию (адрес выключен).
+          // Оставляем безопасные значения по умолчанию.
+        }
+
+        await syncEffectiveConsent();
+        if (disposed) {
+          return;
         }
 
         void requestPersistentStorage();
@@ -209,6 +306,8 @@ export function App() {
         if (disposed) {
           return;
         }
+        setAddressEnabled(false);
+        pipeline.setAddressEnabled(false, false);
         pipeline.setDbStatus({ unavailable: true });
       }
     })();
@@ -217,6 +316,7 @@ export function App() {
       disposed = true;
       window.removeEventListener('online', handleOnlineStatus);
       window.removeEventListener('offline', handleOnlineStatus);
+      window.removeEventListener('storage', handleStorageEvent);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribePipeline();
       unsubscribeSw();
@@ -233,19 +333,64 @@ export function App() {
 
   const handleToggleAddress = useCallback(
     (enabled: boolean) => {
-      const next = isGeoapifyReady ? enabled : false;
-      setAddressEnabled(next);
+      const target = isGeoapifyReady ? enabled : false;
+      lastRequestedAddressRef.current = target;
       const current = runtimeRef.current;
+
+      if (!target) {
+        // Отзыв согласия отключает передачу немедленно до записи в БД.
+        setAddressEnabled(false);
+        setAddressSaveError(null);
+        if (current) {
+          current.pipeline.setAddressEnabled(false, true);
+          void current.consentSession
+            .revokeConsent(current.db, isGeoapifyReady, {
+              dbUnavailable: current.pipeline.getState().dbUnavailable,
+            })
+            .then((result) => {
+              if (runtimeRef.current !== current || result.superseded) {
+                return;
+              }
+              setAddressEnabled(false);
+              setAddressSaveError(result.ok ? null : result.warningMessage);
+            });
+        }
+        return;
+      }
+
+      // Включение согласия активируется только после подтверждения записи в БД.
+      setAddressSaveError(null);
       if (!current) {
         return;
       }
-      current.pipeline.setAddressEnabled(next, true);
-      if (!current.pipeline.getState().dbUnavailable) {
-        void current.db.saveSettings({ addressEnabled: next }).catch(() => undefined);
-      }
+
+      void current.consentSession
+        .enableConsent(current.db, isGeoapifyReady, {
+          dbUnavailable: current.pipeline.getState().dbUnavailable,
+        })
+        .then((result) => {
+          if (runtimeRef.current !== current || result.superseded) {
+            return;
+          }
+          if (result.ok && result.effectiveEnabled) {
+            setAddressEnabled(true);
+            setAddressSaveError(null);
+            current.pipeline.setAddressEnabled(true, true);
+          } else {
+            setAddressEnabled(false);
+            current.pipeline.setAddressEnabled(false, false);
+            setAddressSaveError(
+              result.warningMessage ?? CONSENT_ENABLE_FAILED_WARNING,
+            );
+          }
+        });
     },
     [isGeoapifyReady],
   );
+
+  const handleRetrySaveAddress = useCallback(() => {
+    handleToggleAddress(lastRequestedAddressRef.current);
+  }, [handleToggleAddress]);
 
   const handleDismissOnboarding = useCallback(() => {
     setOnboardingDismissed(true);
@@ -268,6 +413,13 @@ export function App() {
     const current = runtimeRef.current;
     if (current) {
       void current.swController.requestUpdate();
+    }
+  }, []);
+
+  const handleRepairOfflineCache = useCallback(() => {
+    const current = runtimeRef.current;
+    if (current) {
+      void current.swController.repairOfflineCache();
     }
   }, []);
 
@@ -322,6 +474,7 @@ export function App() {
   const showDbUnavailableBanner = Boolean(pipelineState?.dbUnavailable);
   const showDbVersionChangedBanner = Boolean(pipelineState?.dbVersionChanged);
   const showDbBlockedBanner = Boolean(pipelineState?.dbBlocked);
+  const showIncompleteCacheBanner = swState.offlineStatus === 'incomplete';
   const showUpdateBanner = swState.needRefresh;
   const showOffCameraFailureBanner =
     screen !== 'camera' && Boolean(pipelineState?.failure);
@@ -330,11 +483,14 @@ export function App() {
     showDbUnavailableBanner ||
     showDbVersionChangedBanner ||
     showDbBlockedBanner ||
+    showIncompleteCacheBanner ||
     showUpdateBanner ||
     showOffCameraFailureBanner;
 
   return (
-    <div className={styles.shell}>
+    <div
+      className={`${styles.shell} ${hasAnyBanner ? styles.shellWithBanner : ''}`}
+    >
       {hasAnyBanner ? (
         <div className={styles.bannerStack}>
           {showDbUnavailableBanner ? (
@@ -390,6 +546,37 @@ export function App() {
             </div>
           ) : null}
 
+          {showIncompleteCacheBanner ? (
+            <div className={`${styles.banner} ${styles.bannerWarning}`} role="alert">
+              <div className={styles.bannerText}>
+                <span>
+                  Офлайн-кеш приложения неполный — автономный запуск не гарантирован
+                </span>
+                {swState.offlineCacheWarning ? (
+                  <span className={styles.bannerSubtext}>
+                    {swState.offlineCacheWarning}
+                  </span>
+                ) : null}
+              </div>
+              <div className={styles.bannerActions}>
+                <button
+                  type="button"
+                  className={styles.bannerSecondaryBtn}
+                  disabled={
+                    !env.isOnline ||
+                    Boolean(swState.isRepairingCache) ||
+                    Boolean(runtime?.pipeline.isBusy())
+                  }
+                  onClick={handleRepairOfflineCache}
+                >
+                  {swState.isRepairingCache
+                    ? 'Восстановление…'
+                    : 'Восстановить офлайн-кеш'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {showUpdateBanner ? (
             <div className={`${styles.banner} ${styles.bannerUpdate}`} role="status">
               <div className={styles.bannerText}>
@@ -431,10 +618,12 @@ export function App() {
               pipelineState={pipelineState}
               env={env}
               addressEnabled={addressEnabled}
+              addressSaveError={addressSaveError}
               isGeoapifyReady={isGeoapifyReady}
               onboardingDismissed={onboardingDismissed}
               swState={swState}
               onToggleAddress={handleToggleAddress}
+              onRetrySaveAddress={handleRetrySaveAddress}
               onDismissOnboarding={handleDismissOnboarding}
               onPromptInstall={handlePromptInstall}
               onOpenLatestPhoto={handleOpenLatestPhoto}
@@ -459,12 +648,15 @@ export function App() {
               env={env}
               dbUnavailable={pipelineState.dbUnavailable}
               addressEnabled={addressEnabled}
+              addressSaveError={addressSaveError}
               isGeoapifyReady={isGeoapifyReady}
               swState={swState}
               galleryRevision={galleryRevision}
               onToggleAddress={handleToggleAddress}
+              onRetrySaveAddress={handleRetrySaveAddress}
               onPromptInstall={handlePromptInstall}
               onRequestUpdate={handleRequestUpdate}
+              onRepairOfflineCache={handleRepairOfflineCache}
               onOpenManualIosSave={handleOpenManualIosSave}
             />
           )

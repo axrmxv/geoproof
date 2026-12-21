@@ -1,5 +1,8 @@
 .screen {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -9,6 +12,10 @@
   padding-left: calc(16px + env(safe-area-inset-left, 0px));
   padding-right: calc(16px + env(safe-area-inset-right, 0px));
   gap: 16px;
+}
+
+.screen > * {
+  flex-shrink: 0;
 }
 
 .heading {
@@ -90,6 +97,9 @@
 }
 
 .errorBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: var(--gp-radius, 12px);
   border: 1px solid var(--gp-danger, #ef4444);

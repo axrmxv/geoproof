@@ -15,7 +15,7 @@
 ## Зафиксированный стек и требования
 
 - **Фронтенд и PWA**: React `19.1.0`, TypeScript `5.8.3` (`strict`), Vite `6.3.5`, CSS Modules, `vite-plugin-pwa` `1.0.0` (Workbox, `workbox-window` `7.3.0`), IndexedDB через `idb` `8.0.3`.
-- **Качество и тесты**: ESLint `9.28.0`, Vitest `3.2.2`, React Testing Library `16.3.0`, Playwright `1.52.0`.
+- **Качество и тесты**: ESLint `9.28.0`, Vitest `3.2.2`, React Testing Library `16.3.0`, Playwright `1.66.1`.
 - **Среда разработки и сборки**: Node.js LTS (`>= 22.0.0`) и `npm` с зафиксированным `package-lock.json`. Node.js используется **только** при разработке и сборке; финальный контейнер содержит только `nginx:1.27-alpine` и собранную статику.
 - **Эксплуатация**: Docker Engine и Docker Compose v2, внешний HTTPS reverse proxy с доверенным TLS-сертификатом.
 
@@ -46,6 +46,67 @@ npm ci
 npx playwright install chromium webkit
 ```
 
+### Воспроизводимый запуск сквозных тестов Playwright
+
+Поведение E2E-набора управляется переменными окружения:
+
+| Переменная | Назначение |
+|---|---|
+| `E2E_BASE_URL` | Базовый URL тестируемого приложения (по умолчанию `http://127.0.0.1:4173` для `npm run preview`) |
+| `E2E_CONTAINER_URL` | URL запущенного Docker/Nginx-контейнера для проверок заголовков безопасности, CSP, MIME, кеширования, строгого `404` и Service Worker. **Если переменная не задана, контейнерные проверки Nginx пропускаются** |
+| `E2E_EXPECT_GEOAPIFY` | Ожидаемый режим `connect-src` в CSP при проверке контейнера: `0` — локальная сборка без ключа (только `'self'`), `1` — сборка с ключом Geoapify (`'self' https://api.geoapify.com`) |
+| `E2E_DIST_A` | Опциональный путь к каталогу `dist` сборки A для сценария обновления `A → B` с разными JS-ресурсами |
+| `E2E_DIST_B` | Опциональный путь к каталогу `dist` сборки B (используется вместе с `E2E_DIST_A`; если не заданы, тест формирует синтетическую сборку B из текущего `dist/`) |
+
+1. **Запуск на локальном `vite preview`** (сначала выполните `npm run check`, затем в отдельном терминале запустите `npm run preview`):
+
+```bash
+# Chromium
+E2E_BASE_URL=http://127.0.0.1:4173 npm run test:e2e -- --project=chromium
+
+# WebKit (см. примечание об ограничениях Windows ниже)
+E2E_BASE_URL=http://127.0.0.1:4173 npm run test:e2e -- --project=webkit
+```
+
+2. **Запуск на Docker/Nginx-контейнере без ключа Geoapify** (включая контейнерные проверки Nginx):
+
+```bash
+GEOPROOF_IMAGE_TAG=e2e-nokey VITE_APP_BUILD=e2e-nokey docker compose build
+GEOPROOF_IMAGE_TAG=e2e-nokey GEOPROOF_PORT=8080 docker compose up -d
+
+E2E_BASE_URL=http://127.0.0.1:8080 \
+E2E_CONTAINER_URL=http://127.0.0.1:8080 \
+E2E_EXPECT_GEOAPIFY=0 \
+npm run test:e2e -- --project=chromium
+
+E2E_BASE_URL=http://127.0.0.1:8080 \
+E2E_CONTAINER_URL=http://127.0.0.1:8080 \
+E2E_EXPECT_GEOAPIFY=0 \
+npm run test:e2e -- --project=webkit
+```
+
+3. **Запуск на Docker/Nginx-контейнере с синтетическим ключом Geoapify** (для проверки `connect-src` и локально перехватываемого геокодирования; реальный ключ не требуется):
+
+```bash
+VITE_GEOAPIFY_API_KEY=synthetic-test-key \
+GEOPROOF_IMAGE_TAG=e2e-key VITE_APP_BUILD=e2e-key docker compose build
+GEOPROOF_IMAGE_TAG=e2e-key GEOPROOF_PORT=8081 docker compose up -d
+
+E2E_BASE_URL=http://127.0.0.1:8081 \
+E2E_CONTAINER_URL=http://127.0.0.1:8081 \
+E2E_EXPECT_GEOAPIFY=1 \
+npm run test:e2e -- --project=chromium
+```
+
+4. **Переход между двумя независимыми production-сборками `A → B`** (с разными JS-хешами):
+
+```bash
+E2E_DIST_A=/path/to/dist-a E2E_DIST_B=/path/to/dist-b \
+npm run test:e2e -- --project=chromium e2e/update-and-container.spec.ts
+```
+
+> **Примечание про Playwright WebKit на Windows**: в сборке Playwright WebKit для Windows отсутствует `HTMLCanvasElement.prototype.captureStream` (необходимый для синтетического видеопотока в автотестах) и наблюдаются ограничения записи `Blob` в IndexedDB движка Playwright WebKit. Эти ограничения относятся к тестовой среде Windows WebKit, а не к работе приложения на iOS. Фактическая проверка iPhone Safari выполняется на физическом устройстве по [`docs/device-checklist.md`](docs/device-checklist.md).
+
 > `http://localhost` и `http://127.0.0.1` считаются безопасным контекстом для локальной отладки в браузере на компьютере. Для испытаний на реальных Android и iPhone требуется доверенный HTTPS-домен.
 
 ## Опциональное определение адреса (Geoapify Free)
@@ -70,6 +131,7 @@ npx playwright install chromium webkit
 4. Настройте контроль расхода и лимитов в кабинете Geoapify и проверьте CORS-ответы со своего рабочего HTTPS-домена на тестовых координатах.
 5. При передаче непустого `VITE_GEOAPIFY_API_KEY` на этапе сборки Docker в `Content-Security-Policy` автоматически добавляется `https://api.geoapify.com` в `connect-src`. Сам ключ в конфигурацию Nginx не записывается и в логи сборки не выводится.
 6. При полученном адресе на JPEG наносится краткая подпись источников (`© OpenStreetMap contributors · Geoapify`), а в карточке снимка и в настройках отображаются ссылки на условия OpenStreetMap и Geoapify. При сбое сети, таймауте (> 2 с), `429`, `5xx`, ошибке CORS или восстановлении черновика кадр сохраняется локально с отметкой «Адрес недоступен» без повторных запросов.
+7. **Граница гарантий при отзыве согласия и одновременном отказе обоих хранилищ**: если при отключении адреса одновременно не удаётся записать запрет в IndexedDB и `localStorage`, отзыв остаётся активным в памяти текущей сессии с приоритетом над прежними разрешениями (запросы Geoapify не выполняются) и автоматически дозаписывается при восстановлении записи. До подтверждения записи интерфейс показывает предупреждение о риске при закрытии или перезагрузке приложения; если при этом также недоступен `BroadcastChannel`, доставка отзыва в другие уже открытые вкладки невозможна до восстановления хранилища.
 
 > **Обязательно до выпуска режима с адресами**: сверьте актуальные условия [Geoapify Terms](https://www.geoapify.com/terms-and-conditions/), [тариф Geoapify](https://www.geoapify.com/pricing/) и [правила атрибуции OpenStreetMap](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines) применительно к отдельно распространяемым файлам JPEG. При отсутствии подтверждения выпускайте полностью локальную сборку без ключа.
 
@@ -133,16 +195,45 @@ GEOPROOF_IMAGE_TAG=v0.1.0 docker compose up -d
 
 ### Вариант 2: отдельный домен с доверенным TLS (Let's Encrypt / certbot)
 
+На чистом сервере **сначала** настройте отдачу HTTP-01 проверки по порту `80`, затем получите сертификат через `certbot --webroot`, и **только после появления файлов сертификата** подключайте HTTPS-конфигурацию [`deploy/nginx-tls.example.conf`](deploy/nginx-tls.example.conf):
+
 1. Настройте DNS-записи `A` (и `AAAA` при наличии IPv6) выделенного домена (например, `geoproof.example.com`) на IP-адрес сервера.
-2. Установите Nginx и `certbot` на хосте, подготовьте каталог `/var/www/certbot` для HTTP-01 проверки.
-3. Получите доверенный сертификат Let's Encrypt (например, через webroot или standalone до запуска HTTPS-блока):
+2. Установите Nginx и `certbot` на хосте, создайте каталог `/var/www/certbot` и включите минимальный **HTTP-only (порт 80)** блок Nginx для прохождения HTTP-01 проверки (без `ssl_certificate`):
+
+   ```nginx
+   server {
+       listen 80;
+       listen [::]:80;
+       server_name geoproof.example.com;
+
+       location /.well-known/acme-challenge/ {
+           root /var/www/certbot;
+           try_files $uri =404;
+       }
+
+       location / {
+           return 404;
+       }
+   }
+   ```
+
+   Проверьте конфигурацию (`sudo nginx -t`), перезагрузите Nginx (`sudo systemctl reload nginx`) и убедитесь, что тестовый файл отдаётся по HTTP:
+
+   ```bash
+   sudo mkdir -p /var/www/certbot/.well-known/acme-challenge
+   echo ok | sudo tee /var/www/certbot/.well-known/acme-challenge/test
+   curl -fsS http://geoproof.example.com/.well-known/acme-challenge/test
+   sudo rm -f /var/www/certbot/.well-known/acme-challenge/test
+   ```
+
+3. После успешной HTTP-проверки получите доверенный сертификат Let's Encrypt через webroot:
 
    ```bash
    sudo certbot certonly --webroot -w /var/www/certbot -d geoproof.example.com
    ```
 
-4. Скопируйте [`deploy/nginx-tls.example.conf`](deploy/nginx-tls.example.conf) в `/etc/nginx/sites-available/geoproof.conf`, замените `geoproof.example.com` на свой домен, включите сайт, проверьте `sudo nginx -t` и выполните `sudo systemctl reload nginx`.
-5. Проверьте автоматическое продление сертификатов (systemd-таймер `certbot.timer` или cron с reload Nginx):
+4. **Только после того, как сертификаты созданы** в `/etc/letsencrypt/live/geoproof.example.com/`, скопируйте [`deploy/nginx-tls.example.conf`](deploy/nginx-tls.example.conf) в `/etc/nginx/sites-available/geoproof.conf`, замените `geoproof.example.com` на свой домен, включите сайт, проверьте `sudo nginx -t` и выполните `sudo systemctl reload nginx`.
+5. Проверьте автоматическое продление сертификатов (systemd-таймер `certbot.timer` или cron с последующим `systemctl reload nginx`):
 
    ```bash
    sudo certbot renew --dry-run
@@ -194,7 +285,12 @@ curl -sSI "http://127.0.0.1:8080/assets/nonexistent.js?v=1"
    ```
 
    Фиксируйте для каждого тега образа поддерживаемую версию схемы IndexedDB (`DB_VERSION`).
-3. **Безопасное обновление клиента**: GeoProof использует режим отложенного обновления (`registerType: 'prompt'`) и проверяет состояние всех окон через Web Locks / BroadcastChannel. Обновляйте приложение на устройстве только после завершения записи текущих снимков — активная запись, открытый выбор точности или несохранённый кадр в памяти не прерываются автоматической перезагрузкой.
+3. **Безопасное обновление клиента**:
+   - GeoProof использует единый механизм активации и перезагрузки на базе `workbox-window` в режиме отложенного обновления (`registerType: 'prompt'`), без второго автоматического обработчика перезагрузки на событие `controlling`.
+   - При запуске обновления приём новых кадров синхронно блокируется в конвейере съёмки и в интерфейсе камеры до завершения перезагрузки или безопасной отмены.
+   - Перед отправкой `SKIP_WAITING` контроллер проверяет занятость текущего и остальных окон через Web Locks (`geoproof:client`) и BroadcastChannel. Активная запись, кодирование, открытый выбор точности или несохранённый кадр в памяти не прерываются автоматической перезагрузкой.
+   - При занятом другом окне, недоступности или отклонении Web Locks (например, `SecurityError`) либо таймауте ожидания смены контроллера обновление безопасно отменяется **без перезагрузки** и без `SKIP_WAITING`, а управление и возможность съёмки возвращаются пользователю.
+   - При каждом запуске, возврате в приложение, восстановлении сети и смене контроллера контроллер проверяет полноту офлайн-оболочки **одной активной версии** в Cache Storage (`/index.html`, основные JS-модули и CSS). При отсутствии обязательных файлов запуска или наличии в кеше ресурсов другой версии отображается предупреждение о неполном офлайн-кеше, а в настройках доступно безопасное онлайн-восстановление кеша оболочки без затрагивания IndexedDB, фотографий, черновиков и настроек.
 4. **Совместимый откат**:
    - Если схема IndexedDB **не менялась** между выпусками, откат выполняется запуском предыдущего тега образа (`GEOPROOF_IMAGE_TAG=v0.1.0 docker compose up -d --no-build`).
    - **Запрещён откат на версию, несовместимую с уже обновлённой схемой IndexedDB** (IndexedDB не поддерживает понижение версии схемы). В таком случае выпускайте **совместимый восстановительный релиз**, который умеет читать новую схему без сброса БД и без потери пользовательских JPEG.

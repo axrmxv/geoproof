@@ -6,6 +6,7 @@ import {
 } from '../imaging/canvas-pool';
 import { renderStampedJpegAndThumbnail } from '../imaging/renderer';
 import { getGeoapifyApiKey, reverseGeocodeGeoapify } from '../platform/geoapify';
+import { readLocalConsentMarker } from '../storage/consent';
 import {
   type GeoProofDB,
   isQuotaExceededError,
@@ -54,6 +55,8 @@ export interface CapturePipelineDeps {
   renderPhoto?: typeof renderStampedJpegAndThumbnail;
   generateId?: () => string;
   forceFallbackLease?: boolean;
+  verifyAddressConsent?: () => Promise<boolean>;
+  onConsentRevoked?: () => void;
 }
 
 interface PendingCaptureBuffer {
@@ -139,6 +142,9 @@ function getErrorName(err: unknown): string {
 function buildFailureMessage(stage: StorageFailureStage, isQuota: boolean): string {
   if (stage === 'db-unavailable') {
     return 'История недоступна. Сохраняйте каждый снимок отдельно.';
+  }
+  if (stage === 'lock') {
+    return 'Не удалось получить блокировку локального хранилища. Снимок сохранён в памяти — экспортируйте его или повторите запись.';
   }
   if (stage === 'encode') {
     return 'Не удалось подготовить итоговый JPEG. Исходный кадр сохранён — повторите попытку.';
@@ -256,6 +262,8 @@ export class CapturePipeline {
   private readonly renderPhoto: typeof renderStampedJpegAndThumbnail;
   private readonly generateId: () => string;
   private readonly forceFallbackLease: boolean;
+  private readonly verifyAddressConsent?: () => Promise<boolean>;
+  private readonly onConsentRevoked?: () => void;
 
   private readonly listeners = new Set<(state: PipelineState) => void>();
   private readonly queuedItems = new Map<string, AcceptedCaptureItem>();
@@ -269,15 +277,19 @@ export class CapturePipeline {
   private addressEnabled = false;
   private disposed = false;
   private unsubscribeSync: (() => void) | null = null;
+  private unsubscribeCanvasPool: (() => void) | null = null;
 
   private busyLockHeld = false;
   private busyLockRelease: (() => void) | null = null;
   private busyLockWanted = false;
+  private busyLockFailed = false;
 
   private state: PipelineState = {
     queueCount: 0,
     maxQueueSize: CAPTURE_CONFIG.MAX_QUEUE_SIZE,
     isCapturingCanvas: false,
+    isCanvasBusy: false,
+    isUpdateInProgress: false,
     isRecovering: false,
     dbUnavailable: false,
     dbBlocked: false,
@@ -300,6 +312,19 @@ export class CapturePipeline {
     this.renderPhoto = deps.renderPhoto ?? renderStampedJpegAndThumbnail;
     this.generateId = deps.generateId ?? defaultGenerateId;
     this.forceFallbackLease = Boolean(deps.forceFallbackLease);
+    this.verifyAddressConsent = deps.verifyAddressConsent;
+    this.onConsentRevoked = deps.onConsentRevoked;
+
+    this.state = {
+      ...this.state,
+      isCanvasBusy: this.canvasPool.isBusy(),
+    };
+
+    this.unsubscribeCanvasPool = this.canvasPool.subscribe((busy) => {
+      if (!this.disposed && this.state.isCanvasBusy !== busy) {
+        this.updateState({ isCanvasBusy: busy });
+      }
+    });
 
     this.unsubscribeSync = this.sync.subscribe((event: SyncEvent) => {
       if (this.disposed || event.tabId === getTabId()) {
@@ -328,10 +353,18 @@ export class CapturePipeline {
     return (
       this.state.queueCount > 0 ||
       this.state.isCapturingCanvas ||
+      this.state.isCanvasBusy ||
       this.state.isRecovering ||
       this.state.pendingConfirmation !== null ||
       this.state.failure !== null
     );
+  }
+
+  setUpdateInProgress(inProgress: boolean): void {
+    if (this.disposed || this.state.isUpdateInProgress === inProgress) {
+      return;
+    }
+    this.updateState({ isUpdateInProgress: inProgress });
   }
 
   setAddressEnabled(enabled: boolean, broadcast = true): void {
@@ -415,6 +448,7 @@ export class CapturePipeline {
   ): Promise<CaptureOutcome> {
     if (
       this.disposed ||
+      this.state.isUpdateInProgress ||
       this.state.isCapturingCanvas ||
       this.canvasPool.isBusy() ||
       this.state.queueCount >= this.state.maxQueueSize ||
@@ -620,11 +654,18 @@ export class CapturePipeline {
           continue;
         }
 
-        const lock = await acquireDraftLock(id, this.db, {
-          ifAvailable: true,
-          isNewDraft: false,
-          forceFallbackLease: this.forceFallbackLease,
-        });
+        let lock: DraftLockHandle | null;
+        try {
+          lock = await acquireDraftLock(id, this.db, {
+            ifAvailable: true,
+            isNewDraft: false,
+            forceFallbackLease: this.forceFallbackLease,
+          });
+        } catch {
+          // Ошибка получения блокировки отдельного черновика (например, SecurityError)
+          // не должна прерывать восстановление остальных и оставлять isRecovering=true.
+          continue;
+        }
         if (!lock) {
           continue;
         }
@@ -718,6 +759,7 @@ export class CapturePipeline {
               recovered: true,
             };
             this.updateState({
+              statusMessage: null,
               failure: {
                 id: draft.id,
                 stage: 'tx-b',
@@ -759,6 +801,7 @@ export class CapturePipeline {
         await this.db.open();
       } catch (err: unknown) {
         this.updateState({
+          statusMessage: null,
           failure: {
             ...failure,
             errorName: getErrorName(err),
@@ -770,9 +813,14 @@ export class CapturePipeline {
 
       this.updateState({ dbUnavailable: false });
 
-      const lock = await acquireDraftLock(failure.id, this.db, {
+      const alreadySaved = await this.checkAlreadyCommitted(failure.id);
+      if (alreadySaved) {
+        await this.clearFailureAndContinue(true);
+        return;
+      }
+
+      const lock = await this.tryAcquireLockForRetry(failure, {
         isNewDraft: true,
-        forceFallbackLease: this.forceFallbackLease,
       });
       if (!lock) {
         return;
@@ -783,7 +831,7 @@ export class CapturePipeline {
       return;
     }
 
-    if (failure.stage === 'tx-a') {
+    if (failure.stage === 'lock' || failure.stage === 'tx-a') {
       let lock = this.failureLock;
       if (!lock || !lock.isValid()) {
         const alreadySaved = await this.checkAlreadyCommitted(failure.id);
@@ -791,9 +839,8 @@ export class CapturePipeline {
           await this.clearFailureAndContinue(true);
           return;
         }
-        lock = await acquireDraftLock(failure.id, this.db, {
+        lock = await this.tryAcquireLockForRetry(failure, {
           isNewDraft: true,
-          forceFallbackLease: this.forceFallbackLease,
         });
         if (!lock) {
           return;
@@ -812,10 +859,9 @@ export class CapturePipeline {
           await this.clearFailureAndContinue(true);
           return;
         }
-        lock = await acquireDraftLock(failure.id, this.db, {
+        lock = await this.tryAcquireLockForRetry(failure, {
           ifAvailable: true,
           isNewDraft: !failure.draftSavedInDb,
-          forceFallbackLease: this.forceFallbackLease,
         });
         if (!lock) {
           return;
@@ -851,6 +897,7 @@ export class CapturePipeline {
         );
       } catch (err: unknown) {
         this.updateState({
+          statusMessage: null,
           failure: {
             ...failure,
             stage: 'encode',
@@ -898,10 +945,9 @@ export class CapturePipeline {
         await this.clearFailureAndContinue(true);
         return;
       }
-      lock = await acquireDraftLock(failure.id, this.db, {
+      lock = await this.tryAcquireLockForRetry(failure, {
         ifAvailable: true,
         isNewDraft: false,
-        forceFallbackLease: this.forceFallbackLease,
       });
       if (!lock) {
         const recheck = await this.checkAlreadyCommitted(failure.id);
@@ -927,6 +973,7 @@ export class CapturePipeline {
         await this.db.deleteDraft(failure.id, toLeaseCheck(this.failureLock));
       } catch (err: unknown) {
         this.updateState({
+          statusMessage: null,
           failure: {
             ...failure,
             stage: 'delete-draft',
@@ -967,6 +1014,11 @@ export class CapturePipeline {
 
     this.cancelPendingCapture();
 
+    if (this.unsubscribeCanvasPool) {
+      this.unsubscribeCanvasPool();
+      this.unsubscribeCanvasPool = null;
+    }
+
     if (this.unsubscribeSync) {
       this.unsubscribeSync();
       this.unsubscribeSync = null;
@@ -980,6 +1032,7 @@ export class CapturePipeline {
 
     this.queuedItems.clear();
     this.resolveFailureWaiters();
+    this.busyLockFailed = false;
     this.releaseBusyWebLock();
     this.listeners.clear();
   }
@@ -1011,10 +1064,65 @@ export class CapturePipeline {
     }
 
     // 1. Эксклюзивная блокировка черновика ДО транзакции A.
-    const lock = await acquireDraftLock(item.id, this.db, {
-      isNewDraft: true,
-      forceFallbackLease: this.forceFallbackLease,
-    });
+    let lock: DraftLockHandle | null;
+    try {
+      lock = await acquireDraftLock(item.id, this.db, {
+        isNewDraft: true,
+        forceFallbackLease: this.forceFallbackLease,
+      });
+    } catch (err: unknown) {
+      // Отказ получения блокировки (например, SecurityError Web Locks):
+      // не обращаемся к Geoapify, рендерим JPEG локально и сохраняем кадр в памяти.
+      const offlineStatus = resolveOfflineAddressStatus(
+        item.position,
+        item.addressMode,
+        item.addressRevoked || !this.addressEnabled,
+      );
+      const localRender = await this.tryRenderLocally(
+        item.cleanBlob,
+        {
+          timestamp: item.timestamp,
+          position: item.position,
+          addressStatus: offlineStatus,
+          address: null,
+        },
+        item,
+      );
+      const draft = this.buildDraftRecord(item, null);
+
+      await this.waitUntilNoFailure();
+      if (this.disposed) {
+        this.finishQueuedItem(item.id);
+        return;
+      }
+
+      this.failureLock = null;
+      this.failureContext = {
+        addressStatus: offlineStatus,
+        address: null,
+      };
+      this.queuedItems.delete(item.id);
+      this.updateState({
+        queueCount: this.queuedItems.size,
+        statusMessage: null,
+        failure: {
+          id: item.id,
+          stage: 'lock',
+          errorName: getErrorName(err),
+          message: buildFailureMessage('lock', false),
+          isQuotaError: false,
+          draftSavedInDb: false,
+          finalJpegBlob: localRender?.jpegBlob ?? null,
+          thumbnailBlob: localRender?.thumbnailBlob ?? null,
+          cleanBlob: item.cleanBlob,
+          metadata: localRender?.metadata ?? null,
+          draftRecord: draft,
+          fileName: item.timestamp.fileName,
+        },
+      });
+      return;
+    }
+
     if (!lock || this.disposed) {
       if (lock) {
         await lock.release();
@@ -1063,6 +1171,7 @@ export class CapturePipeline {
         this.queuedItems.delete(item.id);
         this.updateState({
           queueCount: this.queuedItems.size,
+          statusMessage: null,
           failure: {
             id: item.id,
             stage: 'tx-a',
@@ -1094,43 +1203,59 @@ export class CapturePipeline {
       ) {
         addressStatus = 'disabled';
       } else {
-        const apiKey = this.getApiKey().trim();
-        if (!apiKey || !this.isOnline()) {
-          addressStatus = 'unavailable';
+        // Перед отправкой координат всегда перепроверяем актуальное сохранённое согласие.
+        const consentStillValid = await this.verifyConsentBeforeGeocode();
+        if (
+          this.disposed ||
+          !consentStillValid ||
+          item.addressRevoked ||
+          !this.addressEnabled
+        ) {
+          if (!consentStillValid && this.addressEnabled) {
+            this.setAddressEnabled(false, false);
+            this.onConsentRevoked?.();
+          }
+          addressStatus = 'disabled';
+          address = null;
         } else {
-          const controller = new AbortController();
-          this.activeGeocodeControllers.set(item.id, controller);
-          try {
-            const result = await this.reverseGeocode({
-              lat: item.position.latitude,
-              lon: item.position.longitude,
-              apiKey,
-              signal: controller.signal,
-              isOnline: this.isOnline,
-            });
-            if (
-              item.addressRevoked ||
-              !this.addressEnabled ||
-              controller.signal.aborted
-            ) {
-              // Согласие отозвано во время запроса — поздний ответ игнорируется.
-              addressStatus = 'disabled';
+          const apiKey = this.getApiKey().trim();
+          if (!apiKey || !this.isOnline()) {
+            addressStatus = 'unavailable';
+          } else {
+            const controller = new AbortController();
+            this.activeGeocodeControllers.set(item.id, controller);
+            try {
+              const result = await this.reverseGeocode({
+                lat: item.position.latitude,
+                lon: item.position.longitude,
+                apiKey,
+                signal: controller.signal,
+                isOnline: this.isOnline,
+              });
+              if (
+                item.addressRevoked ||
+                !this.addressEnabled ||
+                controller.signal.aborted
+              ) {
+                // Согласие отозвано во время запроса — поздний ответ игнорируется.
+                addressStatus = 'disabled';
+                address = null;
+              } else if (result.status === 'resolved' && result.address) {
+                addressStatus = 'resolved';
+                address = result.address;
+              } else {
+                addressStatus = 'unavailable';
+                address = null;
+              }
+            } catch {
+              addressStatus =
+                item.addressRevoked || !this.addressEnabled
+                  ? 'disabled'
+                  : 'unavailable';
               address = null;
-            } else if (result.status === 'resolved' && result.address) {
-              addressStatus = 'resolved';
-              address = result.address;
-            } else {
-              addressStatus = 'unavailable';
-              address = null;
+            } finally {
+              this.activeGeocodeControllers.delete(item.id);
             }
-          } catch {
-            addressStatus =
-              item.addressRevoked || !this.addressEnabled
-                ? 'disabled'
-                : 'unavailable';
-            address = null;
-          } finally {
-            this.activeGeocodeControllers.delete(item.id);
           }
         }
       }
@@ -1174,6 +1299,7 @@ export class CapturePipeline {
         this.queuedItems.delete(item.id);
         this.updateState({
           queueCount: this.queuedItems.size,
+          statusMessage: null,
           failure: {
             id: item.id,
             stage: 'encode',
@@ -1243,6 +1369,7 @@ export class CapturePipeline {
         this.queuedItems.delete(item.id);
         this.updateState({
           queueCount: this.queuedItems.size,
+          statusMessage: null,
           failure: {
             id: item.id,
             stage: 'tx-b',
@@ -1318,6 +1445,7 @@ export class CapturePipeline {
       this.queuedItems.delete(item.id);
       this.updateState({
         queueCount: this.queuedItems.size,
+        statusMessage: null,
         failure: {
           id: item.id,
           stage: 'db-unavailable',
@@ -1344,6 +1472,7 @@ export class CapturePipeline {
       this.queuedItems.delete(item.id);
       this.updateState({
         queueCount: this.queuedItems.size,
+        statusMessage: null,
         failure: {
           id: item.id,
           stage: 'encode',
@@ -1423,6 +1552,7 @@ export class CapturePipeline {
     } catch (err: unknown) {
       const isQuota = isQuotaExceededError(err);
       this.updateState({
+        statusMessage: null,
         failure: {
           ...failure,
           stage: 'tx-a',
@@ -1476,6 +1606,7 @@ export class CapturePipeline {
         });
       } catch (err: unknown) {
         this.updateState({
+          statusMessage: null,
           failure: {
             ...failure,
             stage: 'encode',
@@ -1540,6 +1671,7 @@ export class CapturePipeline {
       }
 
       this.updateState({
+        statusMessage: null,
         failure: {
           ...failure,
           stage: 'tx-b',
@@ -1550,6 +1682,7 @@ export class CapturePipeline {
     } catch (err: unknown) {
       const isQuota = isQuotaExceededError(err);
       this.updateState({
+        statusMessage: null,
         failure: {
           ...failure,
           stage: 'tx-b',
@@ -1559,6 +1692,70 @@ export class CapturePipeline {
           draftSavedInDb: true,
         },
       });
+    }
+  }
+
+  private async verifyConsentBeforeGeocode(): Promise<boolean> {
+    if (this.disposed || !this.addressEnabled) {
+      return false;
+    }
+
+    if (this.verifyAddressConsent) {
+      try {
+        const verified = await this.verifyAddressConsent();
+        return verified && !this.disposed && this.addressEnabled;
+      } catch {
+        return false;
+      }
+    }
+
+    const marker = readLocalConsentMarker();
+    if (marker?.forceDisabled) {
+      return false;
+    }
+
+    try {
+      const dbSettings = await this.db.getSettings();
+      if (dbSettings.updatedAtEpochMs > 0 && !dbSettings.addressEnabled) {
+        return false;
+      }
+      if (
+        marker &&
+        !marker.addressEnabled &&
+        dbSettings.updatedAtEpochMs > 0 &&
+        marker.updatedAtEpochMs >= dbSettings.updatedAtEpochMs
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+
+    return this.addressEnabled;
+  }
+
+  private async tryAcquireLockForRetry(
+    failure: StorageFailureItem,
+    options: { ifAvailable?: boolean; isNewDraft: boolean },
+  ): Promise<DraftLockHandle | null> {
+    try {
+      return await acquireDraftLock(failure.id, this.db, {
+        ifAvailable: options.ifAvailable,
+        isNewDraft: options.isNewDraft,
+        forceFallbackLease: this.forceFallbackLease,
+      });
+    } catch (err: unknown) {
+      if (!this.disposed) {
+        this.updateState({
+          statusMessage: null,
+          failure: {
+            ...failure,
+            errorName: getErrorName(err),
+            message: buildFailureMessage('lock', false),
+          },
+        });
+      }
+      return null;
     }
   }
 
@@ -1742,28 +1939,50 @@ export class CapturePipeline {
     const shouldHold = !this.disposed && this.isBusy();
     this.busyLockWanted = shouldHold;
 
-    if (shouldHold && !this.busyLockHeld) {
-      this.busyLockHeld = true;
-      void navigator.locks
-        .request(LOCK_NAMES.BUSY, { mode: 'shared' }, () => {
-          if (!this.busyLockWanted) {
+    if (!shouldHold) {
+      this.busyLockFailed = false;
+      this.releaseBusyWebLock();
+      return;
+    }
+
+    if (this.busyLockHeld || this.busyLockFailed) {
+      return;
+    }
+
+    this.busyLockHeld = true;
+    let acquisitionFailed = false;
+
+    let lockPromise: Promise<unknown>;
+    try {
+      lockPromise = Promise.resolve(
+        navigator.locks.request(LOCK_NAMES.BUSY, { mode: 'shared' }, () => {
+          this.busyLockFailed = false;
+          if (!this.busyLockWanted || this.disposed) {
             return;
           }
           return new Promise<void>((resolve) => {
             this.busyLockRelease = resolve;
           });
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          this.busyLockRelease = null;
-          this.busyLockHeld = false;
-          if (this.busyLockWanted && !this.disposed) {
-            this.syncBusyWebLock();
-          }
-        });
-    } else if (!shouldHold) {
-      this.releaseBusyWebLock();
+        }),
+      );
+    } catch {
+      this.busyLockHeld = false;
+      this.busyLockFailed = true;
+      return;
     }
+
+    void lockPromise
+      .catch(() => {
+        acquisitionFailed = true;
+        this.busyLockFailed = true;
+      })
+      .finally(() => {
+        this.busyLockRelease = null;
+        this.busyLockHeld = false;
+        if (!acquisitionFailed && this.busyLockWanted && !this.disposed) {
+          this.syncBusyWebLock();
+        }
+      });
   }
 
   private releaseBusyWebLock(): void {

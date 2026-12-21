@@ -196,6 +196,7 @@ export interface PendingConfirmation {
 
 export type StorageFailureStage =
   | 'db-unavailable'
+  | 'lock'
   | 'tx-a'
   | 'encode'
   | 'tx-b'
@@ -220,6 +221,8 @@ export interface PipelineState {
   queueCount: number;
   maxQueueSize: number;
   isCapturingCanvas: boolean;
+  isCanvasBusy: boolean;
+  isUpdateInProgress: boolean;
   isRecovering: boolean;
   dbUnavailable: boolean;
   dbBlocked: boolean;
@@ -270,6 +273,10 @@ export interface PreparedExport {
   canShareFiles: boolean;
   totalBytes: number;
   singleBlobUrl?: string;
+  /** Точный упорядоченный список ID снимков, из которых собран пакет */
+  photoIds: string[];
+  /** Канонический ключ выбора для синхронной сверки перед отправкой */
+  selectionKey: string;
 }
 
 export type ExportOutcome =
@@ -280,8 +287,21 @@ export type ExportOutcome =
   | { status: 'fallback-per-file'; reason: string }
   | { status: 'error'; message: string };
 
+export type OfflineReadinessStatus =
+  | 'checking'
+  | 'ready'
+  | 'pending'
+  | 'incomplete'
+  | 'error'
+  | 'unsupported';
+
 export interface SwUpdateState {
   offlineReady: boolean;
+  offlineStatus: OfflineReadinessStatus;
+  registerError: string | null;
+  offlineCacheWarning?: string | null;
+  missingShellResources?: string[];
+  isRepairingCache?: boolean;
   needRefresh: boolean;
   isUpdating: boolean;
   updateBlockedReason: string | null;

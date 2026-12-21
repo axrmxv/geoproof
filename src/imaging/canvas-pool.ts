@@ -167,6 +167,7 @@ export class SingleCanvasPool {
   private activeCount = 0;
   private tail: Promise<void> = Promise.resolve();
   private readonly createCanvas: () => HTMLCanvasElement;
+  private readonly listeners = new Set<(busy: boolean) => void>();
 
   constructor(createCanvas?: () => HTMLCanvasElement) {
     this.createCanvas = createCanvas ?? (() => document.createElement('canvas'));
@@ -176,9 +177,30 @@ export class SingleCanvasPool {
     return this.activeCount > 0;
   }
 
+  subscribe(listener: (busy: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(busy: boolean): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(busy);
+      } catch {
+        // Ошибка отдельного подписчика не должна прерывать уведомление остальных.
+      }
+    }
+  }
+
   acquireExclusive<T>(fn: (canvas: HTMLCanvasElement) => Promise<T>): Promise<T> {
     const canRunImmediately = this.activeCount === 0;
+    const wasBusy = this.activeCount > 0;
     this.activeCount += 1;
+    if (!wasBusy) {
+      this.notify(true);
+    }
 
     const run = async (): Promise<T> => {
       let currentCanvas: HTMLCanvasElement | null = null;
@@ -192,7 +214,10 @@ export class SingleCanvasPool {
         if (currentCanvas) {
           releaseCanvas(currentCanvas);
         }
-        this.activeCount -= 1;
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        if (this.activeCount === 0) {
+          this.notify(false);
+        }
       }
     };
 

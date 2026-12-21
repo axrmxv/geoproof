@@ -48,6 +48,7 @@ async function acquireWebLock(
 ): Promise<DraftLockHandle | null> {
   let releaseHold: (() => void) | null = null;
   let valid = true;
+  let settledAcquired = false;
 
   let resolveAcquired!: (acquired: boolean) => void;
   let rejectAcquired!: (reason: unknown) => void;
@@ -56,31 +57,55 @@ async function acquireWebLock(
     rejectAcquired = reject;
   });
 
+  const settleResolve = (value: boolean): void => {
+    if (!settledAcquired) {
+      settledAcquired = true;
+      resolveAcquired(value);
+    }
+  };
+
+  const settleReject = (reason: unknown): void => {
+    if (!settledAcquired) {
+      settledAcquired = true;
+      rejectAcquired(reason);
+    }
+  };
+
   const holdPromise = new Promise<void>((resolve) => {
     releaseHold = resolve;
   });
 
-  const lockRequestPromise = navigator.locks
-    .request(
-      LOCK_NAMES.draft(id),
-      { mode: 'exclusive', ifAvailable },
-      async (lock) => {
-        if (!lock) {
-          valid = false;
-          resolveAcquired(false);
-          return;
-        }
-        resolveAcquired(true);
-        await holdPromise;
-      },
+  let lockRequestPromise: Promise<void>;
+  try {
+    lockRequestPromise = Promise.resolve(
+      navigator.locks.request(
+        LOCK_NAMES.draft(id),
+        { mode: 'exclusive', ifAvailable },
+        async (lock) => {
+          if (!lock) {
+            valid = false;
+            settleResolve(false);
+            return;
+          }
+          settleResolve(true);
+          await holdPromise;
+        },
+      ),
     )
-    .catch((err: unknown) => {
-      valid = false;
-      rejectAcquired(err);
-    });
+      .then(() => undefined)
+      .catch((err: unknown) => {
+        valid = false;
+        settleReject(err);
+      });
+  } catch (err: unknown) {
+    valid = false;
+    settleReject(err);
+    lockRequestPromise = Promise.resolve();
+  }
 
   const acquired = await acquiredPromise;
   if (!acquired) {
+    await lockRequestPromise;
     return null;
   }
 

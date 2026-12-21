@@ -1,8 +1,9 @@
 .screen {
   position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
   width: 100%;
-  height: 100vh;
-  height: 100dvh;
   background-color: #0b1017;
   color: #f8fafc;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -13,16 +14,18 @@
 
 /* ===== Первый экран (онбординг) ===== */
 .onboardingContainer {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
   width: 100%;
-  min-height: 100vh;
-  min-height: 100dvh;
   background-color: #0b1017;
   color: #f8fafc;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   overflow-y: auto;
-  padding-top: calc(env(safe-area-inset-top, 0px) + 20px);
+  -webkit-overflow-scrolling: touch;
+  padding-top: calc(var(--gp-camera-top-inset, env(safe-area-inset-top, 0px)) + 14px);
   padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
+  padding-bottom: 16px;
   padding-left: calc(env(safe-area-inset-left, 0px) + 16px);
   box-sizing: border-box;
 }
@@ -32,18 +35,32 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .onboardingHeader {
+  order: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+}
+
+.onboardingInner > .primaryButton {
+  order: 1;
+  width: 100%;
+}
+
+.onboardingInner > .warningCard {
+  order: 2;
+}
+
+.onboardingInner > .card {
+  order: 3;
 }
 
 .brandTitle {
   margin: 0;
-  font-size: 1.75rem;
+  font-size: 1.6rem;
   line-height: 1.2;
   font-weight: 700;
   color: #ffffff;
@@ -51,8 +68,8 @@
 
 .brandSubtitle {
   margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.45;
+  font-size: 0.93rem;
+  line-height: 1.4;
   color: #cbd5e1;
 }
 
@@ -60,10 +77,10 @@
   background-color: #141c27;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 14px;
-  padding: 16px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .cardTitle {
@@ -258,7 +275,7 @@
 /* ===== Видоискатель ===== */
 .viewportArea {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   background-color: #000000;
@@ -295,8 +312,12 @@
   left: 0;
   right: 0;
   z-index: 5;
-  padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
+  max-height: 55%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-top: calc(var(--gp-camera-top-inset, env(safe-area-inset-top, 0px)) + 8px);
   padding-right: calc(env(safe-area-inset-right, 0px) + 12px);
+  padding-bottom: 4px;
   padding-left: calc(env(safe-area-inset-left, 0px) + 12px);
   display: flex;
   flex-direction: column;
@@ -316,6 +337,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   padding: 6px 11px;
   border-radius: 999px;
   background-color: rgba(10, 14, 20, 0.86);
@@ -396,8 +418,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px;
+  padding: 16px;
   box-sizing: border-box;
+  overflow-y: auto;
 }
 
 .cameraStateBox {
@@ -444,9 +467,9 @@
   z-index: 7;
   background-color: rgba(11, 16, 23, 0.96);
   border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding-top: 14px;
+  padding-top: 10px;
   padding-right: calc(env(safe-area-inset-right, 0px) + 20px);
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  padding-bottom: 10px;
   padding-left: calc(env(safe-area-inset-left, 0px) + 20px);
   display: flex;
   flex-direction: row;
@@ -525,7 +548,7 @@
 .modalBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: 60;
   background-color: rgba(5, 8, 13, 0.88);
   display: flex;
   align-items: center;
@@ -541,6 +564,8 @@
 .modalDialog {
   width: 100%;
   max-width: 440px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   background-color: #141c27;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 16px;
@@ -600,6 +625,27 @@
   outline-offset: 2px;
 }
 
+/* ===== Адаптация под узкие экраны ===== */
+@media (max-width: 360px) {
+  .controlsBar {
+    padding-right: calc(env(safe-area-inset-right, 0px) + 10px);
+    padding-left: calc(env(safe-area-inset-left, 0px) + 10px);
+    gap: 8px;
+  }
+
+  .sideButton {
+    min-width: 64px;
+    padding: 0 8px;
+  }
+
+  .shutterButton {
+    width: 72px;
+    height: 72px;
+    min-width: 72px;
+    min-height: 72px;
+  }
+}
+
 /* ===== Адаптация под ландшафтную ориентацию ===== */
 @media (orientation: landscape) {
   .screen {
@@ -607,18 +653,35 @@
   }
 
   .topOverlay {
-    right: 120px;
+    right: 0;
+    padding-top: calc(var(--gp-camera-top-inset, env(safe-area-inset-top, 0px)) + 6px);
+    padding-right: 12px;
+    padding-left: calc(env(safe-area-inset-left, 0px) + 12px);
   }
 
   .controlsBar {
     border-top: none;
     border-left: 1px solid rgba(255, 255, 255, 0.12);
     flex-direction: column;
-    justify-content: space-around;
+    justify-content: space-evenly;
+    align-items: center;
     width: auto;
-    padding-top: calc(env(safe-area-inset-top, 0px) + 16px);
-    padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
-    padding-left: 16px;
+    padding: 8px calc(env(safe-area-inset-right, 0px) + 12px) 8px 12px;
+    gap: 8px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 450px) {
+  .shutterButton {
+    width: 72px;
+    height: 72px;
+    min-width: 72px;
+    min-height: 72px;
+  }
+
+  .sideButton {
+    height: 48px;
+    min-height: 48px;
+    min-width: 68px;
   }
 }

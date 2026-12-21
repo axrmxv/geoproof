@@ -1,13 +1,26 @@
 .shell {
-  min-height: 100vh;
-  min-height: 100dvh;
+  --gp-camera-top-inset: env(safe-area-inset-top, 0px);
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background-color: var(--gp-bg, #0b1017);
   color: var(--gp-text, #f8fafc);
 }
 
+.shellWithBanner,
+.shell:has(> .bannerStack) {
+  --gp-camera-top-inset: 0px;
+}
+
 .bannerStack {
+  flex: 0 0 auto;
+  max-height: 32dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -96,14 +109,18 @@
 }
 
 .main {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .nav {
-  flex-shrink: 0;
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   background-color: var(--gp-surface, #131d2b);
@@ -117,8 +134,8 @@
 .navBtn {
   position: relative;
   min-width: 48px;
-  min-height: 54px;
-  padding: 8px 6px;
+  min-height: 52px;
+  padding: 6px 6px;
   border: none;
   background: transparent;
   color: var(--gp-text-muted, #94a3b8);
@@ -149,4 +166,23 @@
   height: 3px;
   border-radius: 0 0 3px 3px;
   background-color: var(--gp-accent, #22c55e);
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .bannerStack {
+    padding-top: calc(4px + env(safe-area-inset-top, 0px));
+    padding-bottom: 4px;
+    gap: 4px;
+  }
+
+  .banner {
+    padding: 6px 10px;
+    gap: 6px;
+    font-size: 0.875rem;
+  }
+
+  .navBtn {
+    min-height: 48px;
+    padding: 4px 6px;
+  }
 }

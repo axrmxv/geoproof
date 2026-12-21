@@ -1211,3 +1211,717 @@ export async function triggerSwUpdateCheck(page: Page): Promise<void> {
     }
   });
 }
+
+export interface IdbSettingsSnapshot {
+  addressEnabled: boolean;
+  onboardingDismissed: boolean;
+  updatedAtEpochMs: number;
+}
+
+export async function readIdbSettings(page: Page): Promise<IdbSettingsSnapshot | null> {
+  return page.evaluate(async () => {
+    const env = globalThis as unknown as BrowserGlobalEnv;
+    const db = await new Promise<BrowserIdbDatabase>((resolve, reject) => {
+      const req = env.indexedDB.open('geoproof', 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const rec = await new Promise<Record<string, unknown> | undefined>(
+        (resolve, reject) => {
+          const tx = db.transaction('settings', 'readonly');
+          const req = tx.objectStore('settings').get('app');
+          req.onsuccess = () =>
+            resolve(req.result as Record<string, unknown> | undefined);
+          req.onerror = () => reject(req.error);
+        },
+      );
+      if (!rec) {
+        return null;
+      }
+      return {
+        addressEnabled: Boolean(rec.addressEnabled),
+        onboardingDismissed: Boolean(rec.onboardingDismissed),
+        updatedAtEpochMs: Number(rec.updatedAtEpochMs ?? 0),
+      };
+    } finally {
+      db.close();
+    }
+  });
+}
+
+export interface CanvasToBlobRule {
+  mimeType: 'image/png' | 'image/jpeg';
+  delayMs?: number;
+  gated?: boolean;
+  minSidePx?: number;
+}
+
+export interface CanvasToBlobStats {
+  startedCount: number;
+  pendingCount: number;
+}
+
+export type SwPostMessageMode = 'passthrough' | 'delay' | 'swallow';
+
+interface BrowserRegressionBridge {
+  configureToBlob: (rule: CanvasToBlobRule | null) => void;
+  getToBlobStats: (mimeType: string) => CanvasToBlobStats;
+  releaseToBlobGate: (mimeType: string, keepGated?: boolean) => number;
+  configureSwPostMessage: (mode: SwPostMessageMode, delayMs?: number) => void;
+  getSwSkipWaitingCount: () => number;
+  setImagesGetGate: (armed: boolean) => void;
+  getImagesGetPendingCount: () => number;
+  releaseImagesGetGate: (keepArmed?: boolean) => number;
+  setSettingsPutQuotaError: (enabled: boolean) => void;
+  setConsentLocalStorageQuotaError: (enabled: boolean) => void;
+  setDraftLockSecurityError: (enabled: boolean) => void;
+  getDraftLockRejectedCount: () => number;
+  enableAllWebLocksSecurityError: (maxFailuresPerName: number) => void;
+  disableAllWebLocksSecurityError: () => void;
+  getWebLocksAttemptCounts: () => Record<string, number>;
+}
+
+interface StandaloneAllLocksTrap {
+  enabled: boolean;
+  maxFailuresPerName: number;
+  attempts: Record<string, number>;
+  failures: Record<string, number>;
+}
+
+interface BrowserGlobalWithRegressions extends BrowserGlobalEnv {
+  __geoproofRegressions?: BrowserRegressionBridge;
+  __geoproofStandaloneAllLocksTrap?: StandaloneAllLocksTrap;
+}
+
+function buildRegressionControlsInitScript(): string {
+  return `(() => {
+    if (window.__geoproofRegressions) {
+      return;
+    }
+
+    // ===== 1. HTMLCanvasElement.prototype.toBlob =====
+    const toBlobRules = new Map();
+    const toBlobStats = new Map();
+    const toBlobPending = new Map();
+
+    function ensureToBlobTrack(mime) {
+      if (!toBlobStats.has(mime)) {
+        toBlobStats.set(mime, { startedCount: 0 });
+      }
+      if (!toBlobPending.has(mime)) {
+        toBlobPending.set(mime, []);
+      }
+    }
+
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function patchedToBlob(callback, type, quality) {
+      const normalizedType = typeof type === 'string' && type.length > 0 ? type : 'image/png';
+      const rule = toBlobRules.get(normalizedType);
+      const maxSide = Math.max(Number(this.width) || 0, Number(this.height) || 0);
+
+      if (!rule || (typeof rule.minSidePx === 'number' && maxSide < rule.minSidePx)) {
+        return origToBlob.call(this, callback, type, quality);
+      }
+
+      ensureToBlobTrack(normalizedType);
+      toBlobStats.get(normalizedType).startedCount += 1;
+
+      const delayMs = typeof rule.delayMs === 'number' && rule.delayMs > 0 ? rule.delayMs : 0;
+      const gated = Boolean(rule.gated);
+
+      return origToBlob.call(
+        this,
+        (blob) => {
+          let delayDone = delayMs === 0;
+          let gateDone = !gated;
+          let delivered = false;
+
+          const tryDeliver = () => {
+            if (delivered || !delayDone || !gateDone) {
+              return;
+            }
+            delivered = true;
+            if (typeof callback === 'function') {
+              callback(blob);
+            }
+          };
+
+          if (delayMs > 0) {
+            setTimeout(() => {
+              delayDone = true;
+              tryDeliver();
+            }, delayMs);
+          }
+
+          if (gated) {
+            toBlobPending.get(normalizedType).push(() => {
+              gateDone = true;
+              tryDeliver();
+            });
+          } else {
+            tryDeliver();
+          }
+        },
+        type,
+        quality,
+      );
+    };
+
+    // ===== 2. ServiceWorker.prototype.postMessage =====
+    let swPostMessageMode = 'passthrough';
+    let swPostMessageDelayMs = 0;
+    let swSkipWaitingCount = 0;
+
+    if (typeof ServiceWorker !== 'undefined' && ServiceWorker.prototype && ServiceWorker.prototype.postMessage) {
+      const origPostMessage = ServiceWorker.prototype.postMessage;
+      ServiceWorker.prototype.postMessage = function patchedPostMessage(message, transfer) {
+        const isSkipWaiting =
+          Boolean(message && typeof message === 'object' && message.type === 'SKIP_WAITING');
+
+        if (!isSkipWaiting || swPostMessageMode === 'passthrough') {
+          return transfer !== undefined
+            ? origPostMessage.call(this, message, transfer)
+            : origPostMessage.call(this, message);
+        }
+
+        swSkipWaitingCount += 1;
+        if (swPostMessageMode === 'swallow') {
+          return undefined;
+        }
+
+        const self = this;
+        const delay = Math.max(0, Number(swPostMessageDelayMs) || 0);
+        setTimeout(() => {
+          try {
+            if (transfer !== undefined) {
+              origPostMessage.call(self, message, transfer);
+            } else {
+              origPostMessage.call(self, message);
+            }
+          } catch {
+            // Игнорируем, если воркер уже стал redundant.
+          }
+        }, delay);
+        return undefined;
+      };
+    }
+
+    // ===== 3. IDBObjectStore.prototype.get (images gate) & .put (settings QuotaExceededError) =====
+    let imagesGetGated = false;
+    const imagesGetPending = [];
+    let settingsPutQuotaError = false;
+
+    if (typeof IDBObjectStore !== 'undefined' && IDBObjectStore.prototype) {
+      const origGet = IDBObjectStore.prototype.get;
+      const origAddListener = EventTarget.prototype.addEventListener;
+      const origRemoveListener = EventTarget.prototype.removeEventListener;
+
+      IDBObjectStore.prototype.get = function patchedIdbGet(...args) {
+        const req = origGet.apply(this, args);
+        if (this.name !== 'images' || !imagesGetGated) {
+          return req;
+        }
+
+        const successListeners = new Set();
+        const errorListeners = new Set();
+
+        const invokeListeners = (set, event) => {
+          for (const listener of Array.from(set)) {
+            if (typeof listener === 'function') {
+              listener.call(req, event);
+            } else if (listener && typeof listener.handleEvent === 'function') {
+              listener.handleEvent(event);
+            }
+          }
+        };
+
+        origAddListener.call(req, 'success', (event) => {
+          if (imagesGetGated) {
+            imagesGetPending.push(() => invokeListeners(successListeners, event));
+          } else {
+            invokeListeners(successListeners, event);
+          }
+        });
+
+        origAddListener.call(req, 'error', (event) => {
+          if (imagesGetGated) {
+            imagesGetPending.push(() => invokeListeners(errorListeners, event));
+          } else {
+            invokeListeners(errorListeners, event);
+          }
+        });
+
+        req.addEventListener = function patchedAddEventListener(type, listener, options) {
+          if (type === 'success') {
+            successListeners.add(listener);
+            return;
+          }
+          if (type === 'error') {
+            errorListeners.add(listener);
+            return;
+          }
+          return origAddListener.call(this, type, listener, options);
+        };
+
+        req.removeEventListener = function patchedRemoveEventListener(type, listener, options) {
+          if (type === 'success') {
+            successListeners.delete(listener);
+            return;
+          }
+          if (type === 'error') {
+            errorListeners.delete(listener);
+            return;
+          }
+          return origRemoveListener.call(this, type, listener, options);
+        };
+
+        return req;
+      };
+
+      const origPut = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function patchedIdbPut(...args) {
+        if (this.name === 'settings' && settingsPutQuotaError) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        return origPut.apply(this, args);
+      };
+    }
+
+    // ===== 3b. Storage.prototype.setItem (QuotaExceededError ONLY for consent key) =====
+    let consentLocalStorageQuotaError = false;
+
+    if (
+      typeof Storage !== 'undefined' &&
+      Storage.prototype &&
+      typeof Storage.prototype.setItem === 'function'
+    ) {
+      const origStorageSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function patchedStorageSetItem(key, value) {
+        if (
+          consentLocalStorageQuotaError &&
+          String(key) === 'geoproof:address-consent-v1'
+        ) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        return origStorageSetItem.call(this, key, value);
+      };
+    }
+
+    // ===== 4. navigator.locks.request (draft-only and all-names SecurityError with circuit breaker) =====
+    let draftLockSecurityError = false;
+    let draftLockRejectedCount = 0;
+    let allLocksSecurityError = false;
+    let allLocksMaxFailuresPerName = 100;
+    let allLocksAttemptCounts = Object.create(null);
+    let allLocksFailedCounts = Object.create(null);
+
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      const origLocksRequest = navigator.locks.request.bind(navigator.locks);
+      const patchedLocksRequest = function patchedLocksRequest(name, ...rest) {
+        if (allLocksSecurityError) {
+          const lockKey = typeof name === 'string' ? name : String(name);
+          allLocksAttemptCounts[lockKey] = (allLocksAttemptCounts[lockKey] || 0) + 1;
+          const failedSoFar = allLocksFailedCounts[lockKey] || 0;
+          if (failedSoFar < allLocksMaxFailuresPerName) {
+            allLocksFailedCounts[lockKey] = failedSoFar + 1;
+            return Promise.reject(new DOMException('Lock denied', 'SecurityError'));
+          }
+          // Предохранитель: после maxFailuresPerName делегируем браузеру, чтобы избежать зависания.
+          return origLocksRequest(name, ...rest);
+        }
+        if (
+          draftLockSecurityError &&
+          typeof name === 'string' &&
+          name.startsWith('geoproof:draft:')
+        ) {
+          draftLockRejectedCount += 1;
+          return Promise.reject(new DOMException('Lock denied', 'SecurityError'));
+        }
+        return origLocksRequest(name, ...rest);
+      };
+
+      try {
+        navigator.locks.request = patchedLocksRequest;
+      } catch {
+        try {
+          Object.defineProperty(navigator.locks, 'request', {
+            configurable: true,
+            writable: true,
+            value: patchedLocksRequest,
+          });
+        } catch {
+          // Игнорируем в средах с неизменяемым navigator.locks.
+        }
+      }
+    }
+
+    // ===== 5. Публичный мост управления регрессионными сценариями =====
+    window.__geoproofRegressions = {
+      configureToBlob(rule) {
+        if (!rule) {
+          toBlobRules.clear();
+          return;
+        }
+        ensureToBlobTrack(rule.mimeType);
+        toBlobRules.set(rule.mimeType, {
+          delayMs: rule.delayMs ?? 0,
+          gated: Boolean(rule.gated),
+          minSidePx: rule.minSidePx,
+        });
+      },
+      getToBlobStats(mimeType) {
+        ensureToBlobTrack(mimeType);
+        return {
+          startedCount: toBlobStats.get(mimeType).startedCount,
+          pendingCount: toBlobPending.get(mimeType).length,
+        };
+      },
+      releaseToBlobGate(mimeType, keepGated) {
+        ensureToBlobTrack(mimeType);
+        if (!keepGated) {
+          const existing = toBlobRules.get(mimeType);
+          if (existing) {
+            existing.gated = false;
+          }
+        }
+        const pending = toBlobPending.get(mimeType);
+        const callbacks = pending.splice(0, pending.length);
+        for (const fn of callbacks) {
+          fn();
+        }
+        return callbacks.length;
+      },
+      configureSwPostMessage(mode, delayMs) {
+        swPostMessageMode = mode;
+        swPostMessageDelayMs = typeof delayMs === 'number' ? delayMs : 0;
+      },
+      getSwSkipWaitingCount() {
+        return swSkipWaitingCount;
+      },
+      setImagesGetGate(armed) {
+        imagesGetGated = Boolean(armed);
+      },
+      getImagesGetPendingCount() {
+        return imagesGetPending.length;
+      },
+      releaseImagesGetGate(keepArmed) {
+        imagesGetGated = Boolean(keepArmed);
+        const callbacks = imagesGetPending.splice(0, imagesGetPending.length);
+        for (const fn of callbacks) {
+          fn();
+        }
+        return callbacks.length;
+      },
+      setSettingsPutQuotaError(enabled) {
+        settingsPutQuotaError = Boolean(enabled);
+      },
+      setConsentLocalStorageQuotaError(enabled) {
+        consentLocalStorageQuotaError = Boolean(enabled);
+      },
+      setDraftLockSecurityError(enabled) {
+        draftLockSecurityError = Boolean(enabled);
+      },
+      getDraftLockRejectedCount() {
+        return draftLockRejectedCount;
+      },
+      enableAllWebLocksSecurityError(maxFailuresPerName) {
+        const parsed = Number(maxFailuresPerName);
+        allLocksMaxFailuresPerName = Number.isFinite(parsed)
+          ? Math.max(0, Math.floor(parsed))
+          : 100;
+        allLocksAttemptCounts = Object.create(null);
+        allLocksFailedCounts = Object.create(null);
+        allLocksSecurityError = true;
+      },
+      disableAllWebLocksSecurityError() {
+        allLocksSecurityError = false;
+      },
+      getWebLocksAttemptCounts() {
+        return Object.assign({}, allLocksAttemptCounts);
+      },
+    };
+  })();`;
+}
+
+export async function installRegressionControls(page: Page): Promise<void> {
+  await page.addInitScript({
+    content: buildRegressionControlsInitScript(),
+  });
+}
+
+export async function configureCanvasToBlob(
+  page: Page,
+  rule: CanvasToBlobRule | null,
+): Promise<void> {
+  await page.evaluate((r: CanvasToBlobRule | null) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    env.__geoproofRegressions?.configureToBlob(r);
+  }, rule);
+}
+
+export async function getCanvasToBlobStats(
+  page: Page,
+  mimeType: 'image/png' | 'image/jpeg',
+): Promise<CanvasToBlobStats> {
+  return page.evaluate((mime: string) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    return (
+      env.__geoproofRegressions?.getToBlobStats(mime) ?? {
+        startedCount: 0,
+        pendingCount: 0,
+      }
+    );
+  }, mimeType);
+}
+
+export async function releaseCanvasToBlobGate(
+  page: Page,
+  mimeType: 'image/png' | 'image/jpeg',
+  keepGated = false,
+): Promise<number> {
+  return page.evaluate(
+    (arg: { mime: string; keep: boolean }) => {
+      const env = globalThis as unknown as BrowserGlobalWithRegressions;
+      return env.__geoproofRegressions?.releaseToBlobGate(arg.mime, arg.keep) ?? 0;
+    },
+    { mime: mimeType, keep: keepGated },
+  );
+}
+
+export async function configureSwPostMessage(
+  page: Page,
+  mode: SwPostMessageMode,
+  delayMs = 0,
+): Promise<void> {
+  await page.evaluate(
+    (arg: { mode: SwPostMessageMode; delayMs: number }) => {
+      const env = globalThis as unknown as BrowserGlobalWithRegressions;
+      env.__geoproofRegressions?.configureSwPostMessage(arg.mode, arg.delayMs);
+    },
+    { mode, delayMs },
+  );
+}
+
+export async function getSwSkipWaitingCount(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    return env.__geoproofRegressions?.getSwSkipWaitingCount() ?? 0;
+  });
+}
+
+export async function setImagesGetGate(page: Page, armed: boolean): Promise<void> {
+  await page.evaluate((flag: boolean) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    env.__geoproofRegressions?.setImagesGetGate(flag);
+  }, armed);
+}
+
+export async function getImagesGetPendingCount(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    return env.__geoproofRegressions?.getImagesGetPendingCount() ?? 0;
+  });
+}
+
+export async function releaseImagesGetGate(
+  page: Page,
+  keepArmed = false,
+): Promise<number> {
+  return page.evaluate((keep: boolean) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    return env.__geoproofRegressions?.releaseImagesGetGate(keep) ?? 0;
+  }, keepArmed);
+}
+
+export async function setSettingsPutQuotaError(
+  page: Page,
+  enabled: boolean,
+): Promise<void> {
+  await page.evaluate((flag: boolean) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    env.__geoproofRegressions?.setSettingsPutQuotaError(flag);
+  }, enabled);
+}
+
+export async function setConsentLocalStorageQuotaError(
+  page: Page,
+  enabled: boolean,
+): Promise<void> {
+  await page.evaluate((flag: boolean) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    env.__geoproofRegressions?.setConsentLocalStorageQuotaError(flag);
+  }, enabled);
+}
+
+export async function setDraftLockSecurityError(
+  page: Page,
+  enabled: boolean,
+): Promise<void> {
+  await page.evaluate((flag: boolean) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    env.__geoproofRegressions?.setDraftLockSecurityError(flag);
+  }, enabled);
+}
+
+export async function getDraftLockRejectedCount(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    return env.__geoproofRegressions?.getDraftLockRejectedCount() ?? 0;
+  });
+}
+
+export async function installAllWebLocksSecurityError(
+  page: Page,
+  maxFailuresPerName = 100,
+): Promise<void> {
+  await page.evaluate((maxFailures: number) => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    if (env.__geoproofRegressions) {
+      env.__geoproofRegressions.enableAllWebLocksSecurityError(maxFailures);
+      return;
+    }
+
+    const locks = env.navigator.locks;
+    if (!locks || typeof locks.request !== 'function') {
+      return;
+    }
+
+    const safeMax = Number.isFinite(maxFailures)
+      ? Math.max(0, Math.floor(maxFailures))
+      : 100;
+
+    if (env.__geoproofStandaloneAllLocksTrap) {
+      env.__geoproofStandaloneAllLocksTrap.maxFailuresPerName = safeMax;
+      env.__geoproofStandaloneAllLocksTrap.attempts = {};
+      env.__geoproofStandaloneAllLocksTrap.failures = {};
+      env.__geoproofStandaloneAllLocksTrap.enabled = true;
+      return;
+    }
+
+    const trap: StandaloneAllLocksTrap = {
+      enabled: true,
+      maxFailuresPerName: safeMax,
+      attempts: {},
+      failures: {},
+    };
+    env.__geoproofStandaloneAllLocksTrap = trap;
+
+    const origRequest = locks.request.bind(locks);
+    const patched: BrowserLockManager['request'] = (name, options, callback) => {
+      if (trap.enabled) {
+        const key = String(name);
+        trap.attempts[key] = (trap.attempts[key] ?? 0) + 1;
+        const failed = trap.failures[key] ?? 0;
+        if (failed < trap.maxFailuresPerName) {
+          trap.failures[key] = failed + 1;
+          return Promise.reject(new DOMException('Lock denied', 'SecurityError'));
+        }
+      }
+      return origRequest(name, options, callback);
+    };
+
+    try {
+      locks.request = patched;
+    } catch {
+      Object.defineProperty(locks, 'request', {
+        configurable: true,
+        writable: true,
+        value: patched,
+      });
+    }
+  }, maxFailuresPerName);
+}
+
+export async function getWebLocksAttemptCounts(
+  page: Page,
+): Promise<Record<string, number>> {
+  return page.evaluate(() => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    if (env.__geoproofRegressions) {
+      return env.__geoproofRegressions.getWebLocksAttemptCounts();
+    }
+    if (env.__geoproofStandaloneAllLocksTrap) {
+      return { ...env.__geoproofStandaloneAllLocksTrap.attempts };
+    }
+    return {};
+  });
+}
+
+export async function disableAllWebLocksSecurityError(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const env = globalThis as unknown as BrowserGlobalWithRegressions;
+    if (env.__geoproofRegressions) {
+      env.__geoproofRegressions.disableAllWebLocksSecurityError();
+      return;
+    }
+    if (env.__geoproofStandaloneAllLocksTrap) {
+      env.__geoproofStandaloneAllLocksTrap.enabled = false;
+    }
+  });
+}
+
+export async function simulateVisibilityReturn(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    interface VisibilityDocument {
+      visibilityState?: string;
+      hidden?: boolean;
+      dispatchEvent: (event: Event) => boolean;
+    }
+    const doc = (globalThis as unknown as { document: VisibilityDocument }).document;
+    const origVisDesc = Object.getOwnPropertyDescriptor(doc, 'visibilityState');
+    const origHiddenDesc = Object.getOwnPropertyDescriptor(doc, 'hidden');
+
+    const applyState = (state: 'hidden' | 'visible'): void => {
+      Object.defineProperty(doc, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+      Object.defineProperty(doc, 'hidden', {
+        configurable: true,
+        get: () => state === 'hidden',
+      });
+      doc.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    try {
+      applyState('hidden');
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      applyState('visible');
+    } finally {
+      if (origVisDesc) {
+        Object.defineProperty(doc, 'visibilityState', origVisDesc);
+      } else {
+        delete doc.visibilityState;
+      }
+      if (origHiddenDesc) {
+        Object.defineProperty(doc, 'hidden', origHiddenDesc);
+      } else {
+        delete doc.hidden;
+      }
+    }
+  });
+}
+
+export async function disableBroadcastChannel(page: Page): Promise<void> {
+  await page.addInitScript({
+    content: `(() => {
+      try {
+        Object.defineProperty(window, 'BroadcastChannel', {
+          configurable: true,
+          writable: true,
+          value: undefined,
+        });
+      } catch {
+        // Игнорируем, если свойство непереопределяемое.
+      }
+      try {
+        delete window.BroadcastChannel;
+      } catch {
+        // Игнорируем.
+      }
+    })();`,
+  });
+}

@@ -32,10 +32,12 @@ export interface CameraScreenProps {
   pipelineState: PipelineState;
   env: EnvironmentInfo;
   addressEnabled: boolean;
+  addressSaveError?: string | null;
   isGeoapifyReady: boolean;
   onboardingDismissed: boolean;
   swState: SwUpdateState;
   onToggleAddress: (enabled: boolean) => void;
+  onRetrySaveAddress?: () => void;
   onDismissOnboarding: () => void;
   onPromptInstall: () => void;
   onOpenLatestPhoto: (photoId: string) => void;
@@ -179,10 +181,12 @@ export function CameraScreen({
   pipelineState,
   env,
   addressEnabled,
+  addressSaveError = null,
   isGeoapifyReady,
   onboardingDismissed,
   swState,
   onToggleAddress,
+  onRetrySaveAddress,
   onDismissOnboarding,
   onPromptInstall,
   onOpenLatestPhoto,
@@ -195,6 +199,7 @@ export function CameraScreen({
   const [orientationPaused, setOrientationPaused] = useState(false);
   const [liveGeo, setLiveGeo] = useState<LiveGeoState>(INITIAL_GEO_STATE);
   const [isSubmittingCapture, setIsSubmittingCapture] = useState(false);
+  const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
   const [flashVisible, setFlashVisible] = useState(false);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
@@ -212,6 +217,7 @@ export function CameraScreen({
   const orientationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const frameCallbackIdRef = useRef<number | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captureFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevModalOpenRef = useRef(false);
 
   const pipelineRef = useRef(pipeline);
@@ -545,6 +551,10 @@ export function CameraScreen({
         clearTimeout(flashTimerRef.current);
         flashTimerRef.current = null;
       }
+      if (captureFeedbackTimerRef.current !== null) {
+        clearTimeout(captureFeedbackTimerRef.current);
+        captureFeedbackTimerRef.current = null;
+      }
       pipelineRef.current.cancelPendingCapture();
       stopCameraAndGeo({ resetStatusToIdle: true });
     };
@@ -721,6 +731,22 @@ export function CameraScreen({
     ]);
   }, [failure?.finalJpegBlob, failure?.fileName]);
 
+  const showCaptureFeedback = useCallback((message: string | null) => {
+    if (captureFeedbackTimerRef.current !== null) {
+      clearTimeout(captureFeedbackTimerRef.current);
+      captureFeedbackTimerRef.current = null;
+    }
+    setCaptureFeedback(message);
+    if (message !== null) {
+      captureFeedbackTimerRef.current = setTimeout(() => {
+        captureFeedbackTimerRef.current = null;
+        if (!unmountedRef.current) {
+          setCaptureFeedback(null);
+        }
+      }, 2_500);
+    }
+  }, []);
+
   const triggerShutterFlash = useCallback(() => {
     setFlashVisible(true);
     if (flashTimerRef.current !== null) {
@@ -732,11 +758,15 @@ export function CameraScreen({
     }, 150);
   }, []);
 
+  const isUpdatingApp = swState.isUpdating || pipelineState.isUpdateInProgress;
+
   const canCapture =
     cameraStatus === 'ready' &&
     videoReady &&
     !orientationPaused &&
     !pipelineState.isCapturingCanvas &&
+    !pipelineState.isCanvasBusy &&
+    !isUpdatingApp &&
     pipelineState.queueCount < pipelineState.maxQueueSize &&
     pipelineState.pendingConfirmation === null &&
     pipelineState.failure === null &&
@@ -747,6 +777,13 @@ export function CameraScreen({
   const executeCapture = useCallback(
     async (forceNoCoords: boolean) => {
       if (captureClickGuardRef.current) {
+        showCaptureFeedback(
+          'Кадр не принят: идёт обработка предыдущего снимка',
+        );
+        return;
+      }
+      if (swState.isUpdating || pipelineState.isUpdateInProgress) {
+        showCaptureFeedback('Кадр не принят: идёт обновление приложения');
         return;
       }
       const video = videoRef.current;
@@ -758,6 +795,7 @@ export function CameraScreen({
         orientationPaused ||
         !isVideoReadyForCapture(video, stream)
       ) {
+        showCaptureFeedback('Кадр не принят: камера ещё не готова');
         return;
       }
 
@@ -770,7 +808,16 @@ export function CameraScreen({
           forceNoCoords ? { forceNoCoords: true } : undefined,
         );
         if (outcome === 'accepted') {
+          showCaptureFeedback(null);
           triggerShutterFlash();
+        } else if (outcome === 'needs-confirmation') {
+          showCaptureFeedback(null);
+        } else if (outcome === 'rejected-busy') {
+          showCaptureFeedback(
+            'Кадр не принят: идёт обработка предыдущего снимка',
+          );
+        } else if (outcome === 'rejected-not-ready') {
+          showCaptureFeedback('Кадр не принят: камера ещё не готова');
         }
       } finally {
         captureClickGuardRef.current = false;
@@ -779,7 +826,16 @@ export function CameraScreen({
         }
       }
     },
-    [cameraStatus, liveGeo.position, orientationPaused, pipeline, triggerShutterFlash],
+    [
+      cameraStatus,
+      liveGeo.position,
+      orientationPaused,
+      pipeline,
+      pipelineState.isUpdateInProgress,
+      showCaptureFeedback,
+      swState.isUpdating,
+      triggerShutterFlash,
+    ],
   );
 
   const handleRetryGeolocation = useCallback(() => {
@@ -864,6 +920,14 @@ export function CameraScreen({
             </section>
           )}
 
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={onDismissOnboarding}
+          >
+            Открыть камеру
+          </button>
+
           <section className={styles.card} aria-label="Разрешения и хранение">
             <h2 className={styles.cardTitle}>Как это работает</h2>
             <ul className={styles.infoList}>
@@ -911,6 +975,20 @@ export function CameraScreen({
                 Локальные координаты и точность продолжают работать как обычно.
               </p>
             )}
+            {addressSaveError && (
+              <div className={styles.warningCard} role="alert">
+                <p className={styles.warningText}>{addressSaveError}</p>
+                {onRetrySaveAddress && (
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={onRetrySaveAddress}
+                  >
+                    Повторить сохранение
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           {!env.isStandalone && (
@@ -950,14 +1028,6 @@ export function CameraScreen({
               </div>
             </section>
           )}
-
-          <button
-            type="button"
-            className={styles.primaryButton}
-            onClick={onDismissOnboarding}
-          >
-            Открыть камеру
-          </button>
         </div>
       </main>
     );
@@ -981,12 +1051,22 @@ export function CameraScreen({
     liveGeo.status !== 'low-accuracy';
 
   const queueFull = pipelineState.queueCount >= pipelineState.maxQueueSize;
-  const saveStatusText =
-    pipelineState.queueCount > 0
+  const hasFailure = pipelineState.failure !== null;
+  const saveStatusText = hasFailure
+    ? null
+    : pipelineState.queueCount > 0
       ? `Сохраняем… (${pipelineState.queueCount}/${pipelineState.maxQueueSize})`
       : pipelineState.isRecovering
         ? 'Восстанавливаем незавершённые снимки…'
         : pipelineState.statusMessage;
+  const saveStatusIcon =
+    saveStatusText === 'Сохранено в GeoProof'
+      ? '✓'
+      : pipelineState.queueCount > 0 ||
+          pipelineState.isRecovering ||
+          Boolean(saveStatusText?.startsWith('Сохраняем'))
+        ? '⏳'
+        : '▲';
 
   const pending = pipelineState.pendingConfirmation;
 
@@ -1034,11 +1114,29 @@ export function CameraScreen({
 
             {/* Статус сохранения и очереди с вежливым озвучиванием */}
             <div role="status" aria-live="polite" className={styles.statusRow}>
+              {isUpdatingApp && (
+                <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
+                  <span aria-hidden="true">⏳</span>
+                  <span>Идёт обновление приложения…</span>
+                </div>
+              )}
+              {pipelineState.isCanvasBusy && !pipelineState.isCapturingCanvas && (
+                <div className={styles.statusBadge}>
+                  <span aria-hidden="true">⏳</span>
+                  <span>Обрабатываем кадр…</span>
+                </div>
+              )}
+              {hasFailure && (
+                <div
+                  className={`${styles.statusBadge} ${styles.statusBadgeError}`}
+                >
+                  <span aria-hidden="true">✕</span>
+                  <span>Снимок не сохранён</span>
+                </div>
+              )}
               {saveStatusText && (
                 <div className={styles.statusBadge}>
-                  <span aria-hidden="true">
-                    {pipelineState.queueCount > 0 ? '⏳' : '✓'}
-                  </span>
+                  <span aria-hidden="true">{saveStatusIcon}</span>
                   <span>{saveStatusText}</span>
                 </div>
               )}
@@ -1046,6 +1144,12 @@ export function CameraScreen({
                 <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
                   <span aria-hidden="true">▲</span>
                   <span>Очередь заполнена — подождите</span>
+                </div>
+              )}
+              {captureFeedback && (
+                <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
+                  <span aria-hidden="true">▲</span>
+                  <span>{captureFeedback}</span>
                 </div>
               )}
             </div>

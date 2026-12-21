@@ -236,7 +236,8 @@ test.describe('Сценарий 2: конкурентность двух око�
     }
 
     // В сборке с ключом проверяем отложенный ответ в двух окнах и отзыв согласия между вкладками
-    await addressSwitch.check();
+    // (используем click(), т.к. включение согласия подтверждается асинхронно после записи в IDB).
+    await addressSwitch.click();
     await expect(addressSwitch).toBeChecked();
     await page.getByRole('button', { name: 'Открыть камеру' }).click();
 

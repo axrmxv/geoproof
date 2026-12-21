@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureTimestamp } from '../../src/capture/time';
@@ -12,6 +12,22 @@ import type {
   GeoPositionSnapshot,
   PhotoMetadata,
 } from '../../src/types/geoproof';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function createEnv(overrides?: Partial<EnvironmentInfo>): EnvironmentInfo {
   return {
@@ -74,7 +90,9 @@ function createMockDb(photos: PhotoMetadata[]) {
     hasMore: false,
   }));
   const getThumbnailBlob = vi.fn(async (_id: string) => thumbBlob);
-  const getImageBlob = vi.fn(async (_id: string) => imageBlob);
+  const getImageBlob = vi.fn(
+    async (_id: string): Promise<Blob | undefined> => imageBlob,
+  );
   const getPhotoMetadata = vi.fn(async (id: string) =>
     photos.find((item) => item.id === id),
   );
@@ -451,5 +469,428 @@ describe('GalleryScreen', () => {
     });
     expect(prepareBtn).toBeDisabled();
     expect(spies.getImageBlob).not.toHaveBeenCalled();
+  });
+
+  describe('Регрессия дефекта 2: гонки подготовки пакета экспорта', () => {
+    it('отбрасывает устаревший пакет при снятии одного фото до завершения чтения и передаёт в navigator.share строго актуальный файл', async () => {
+      const user = userEvent.setup();
+      const p1 = createPhoto({
+        id: 'p-1',
+        date: new Date(2026, 11, 21, 12, 0, 2),
+      });
+      const p2 = createPhoto({
+        id: 'p-2',
+        date: new Date(2026, 11, 21, 12, 0, 1),
+      });
+      const { db, spies } = createMockDb([p1, p2]);
+
+      const deferred1 = createDeferred<Blob | undefined>();
+      const deferred2 = createDeferred<Blob | undefined>();
+      let readCount = 0;
+      spies.getImageBlob.mockImplementation((id: string) => {
+        readCount += 1;
+        if (id === 'p-1') {
+          return deferred1.promise;
+        }
+        if (id === 'p-2' && readCount <= 2) {
+          return deferred2.promise;
+        }
+        return Promise.resolve(new Blob(['p2-fresh'], { type: 'image/jpeg' }));
+      });
+
+      const shareMock = vi.fn(async (_data?: ShareData) => undefined);
+      const canShareMock = vi.fn(() => true);
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        writable: true,
+        value: shareMock,
+      });
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        writable: true,
+        value: canShareMock,
+      });
+
+      render(
+        <GalleryScreen
+          db={db}
+          env={createEnv()}
+          dbUnavailable={false}
+          initialSelectedPhotoId={null}
+          galleryRevision={0}
+          onClearInitialPhoto={vi.fn()}
+          onPhotoDeleted={vi.fn(async () => undefined)}
+          onOpenManualIosSave={vi.fn()}
+          onNavigateToCamera={vi.fn()}
+        />,
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
+      );
+
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
+      );
+      await waitFor(() => {
+        expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
+      });
+
+      // Снимаем p1 ДО завершения чтения.
+      await user.click(
+        screen.getByRole('button', {
+          name: new RegExp(`Снять выбор снимок ${p1.fileName}`),
+        }),
+      );
+
+      await act(async () => {
+        deferred1.resolve(new Blob(['p1-stale'], { type: 'image/jpeg' }));
+        deferred2.resolve(new Blob(['p2-stale'], { type: 'image/jpeg' }));
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
+      ).not.toBeInTheDocument();
+      expect(shareMock).not.toHaveBeenCalled();
+
+      // Готовим пакет для оставшегося p2.
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
+      );
+      const shareBtn = await screen.findByRole('button', {
+        name: 'Поделиться / Сохранить',
+      });
+
+      fireEvent.click(shareBtn);
+      expect(shareMock).toHaveBeenCalledTimes(1);
+      const files = (shareMock.mock.calls[0]?.[0]?.files ?? []) as File[];
+      expect(files.map((f) => f.name)).toEqual([p2.fileName]);
+      expect(
+        await screen.findByText(/Системное меню закрыто/i),
+      ).toBeInTheDocument();
+    });
+
+    it('отбрасывает устаревший пакет при замене одного файла другим с сохранением количества ([p1, p2] -> [p1, p3])', async () => {
+      const user = userEvent.setup();
+      const p1 = createPhoto({
+        id: 'p-1',
+        date: new Date(2026, 11, 21, 12, 0, 3),
+      });
+      const p2 = createPhoto({
+        id: 'p-2',
+        date: new Date(2026, 11, 21, 12, 0, 2),
+      });
+      const p3 = createPhoto({
+        id: 'p-3',
+        date: new Date(2026, 11, 21, 12, 0, 1),
+      });
+      const { db, spies } = createMockDb([p1, p2, p3]);
+
+      const deferred1 = createDeferred<Blob | undefined>();
+      const deferred2 = createDeferred<Blob | undefined>();
+      spies.getImageBlob.mockImplementation((id: string) => {
+        if (id === 'p-1') {
+          return deferred1.promise;
+        }
+        return deferred2.promise;
+      });
+
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(async () => undefined),
+      });
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => true),
+      });
+
+      render(
+        <GalleryScreen
+          db={db}
+          env={createEnv()}
+          dbUnavailable={false}
+          initialSelectedPhotoId={null}
+          galleryRevision={0}
+          onClearInitialPhoto={vi.fn()}
+          onPhotoDeleted={vi.fn(async () => undefined)}
+          onOpenManualIosSave={vi.fn()}
+          onNavigateToCamera={vi.fn()}
+        />,
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
+      );
+
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
+      );
+      await waitFor(() => {
+        expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
+      });
+
+      // Заменяем p2 на p3 — количество по-прежнему 2.
+      await user.click(
+        screen.getByRole('button', {
+          name: new RegExp(`Снять выбор снимок ${p2.fileName}`),
+        }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p3.fileName}`) }),
+      );
+
+      await act(async () => {
+        deferred1.resolve(new Blob(['p1'], { type: 'image/jpeg' }));
+        deferred2.resolve(new Blob(['p2'], { type: 'image/jpeg' }));
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('не показывает кнопку отправки при снятии всего выбора в процессе подготовки', async () => {
+      const user = userEvent.setup();
+      const p1 = createPhoto({
+        id: 'p-1',
+        date: new Date(2026, 11, 21, 12, 0, 1),
+      });
+      const { db, spies } = createMockDb([p1]);
+
+      const deferred1 = createDeferred<Blob | undefined>();
+      spies.getImageBlob.mockReturnValueOnce(deferred1.promise);
+
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(async () => undefined),
+      });
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => true),
+      });
+
+      render(
+        <GalleryScreen
+          db={db}
+          env={createEnv()}
+          dbUnavailable={false}
+          initialSelectedPhotoId={null}
+          galleryRevision={0}
+          onClearInitialPhoto={vi.fn()}
+          onPhotoDeleted={vi.fn(async () => undefined)}
+          onOpenManualIosSave={vi.fn()}
+          onNavigateToCamera={vi.fn()}
+        />,
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
+      );
+      await waitFor(() => {
+        expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
+      });
+
+      await user.click(
+        screen.getByRole('button', {
+          name: new RegExp(`Снять выбор снимок ${p1.fileName}`),
+        }),
+      );
+
+      await act(async () => {
+        deferred1.resolve(new Blob(['p1'], { type: 'image/jpeg' }));
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('сохраняет актуальный результат при завершении двух подготовок в обратном порядке и вызывает navigator.share синхронно', async () => {
+      const user = userEvent.setup();
+      const p1 = createPhoto({
+        id: 'p-1',
+        date: new Date(2026, 11, 21, 12, 0, 2),
+      });
+      const p2 = createPhoto({
+        id: 'p-2',
+        date: new Date(2026, 11, 21, 12, 0, 1),
+      });
+      const { db, spies } = createMockDb([p1, p2]);
+
+      const prep1P1 = createDeferred<Blob | undefined>();
+      const prep2P2 = createDeferred<Blob | undefined>();
+      spies.getImageBlob.mockImplementation((id: string) => {
+        if (id === 'p-1') {
+          return prep1P1.promise;
+        }
+        return prep2P2.promise;
+      });
+
+      const shareMock = vi.fn(async (_data?: ShareData) => undefined);
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        writable: true,
+        value: shareMock,
+      });
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => true),
+      });
+
+      render(
+        <GalleryScreen
+          db={db}
+          env={createEnv()}
+          dbUnavailable={false}
+          initialSelectedPhotoId={null}
+          galleryRevision={0}
+          onClearInitialPhoto={vi.fn()}
+          onPhotoDeleted={vi.fn(async () => undefined)}
+          onOpenManualIosSave={vi.fn()}
+          onNavigateToCamera={vi.fn()}
+        />,
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
+      );
+
+      // Подготовка 1 для [p1, p2]
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
+      );
+      await waitFor(() => {
+        expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
+      });
+
+      // Снимаем p1 и запускаем подготовку 2 для [p2]
+      await user.click(
+        screen.getByRole('button', {
+          name: new RegExp(`Снять выбор снимок ${p1.fileName}`),
+        }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
+      );
+      await waitFor(() => {
+        expect(spies.getImageBlob).toHaveBeenCalledWith('p-2');
+      });
+
+      // Подготовка 2 завершается раньше подготовки 1.
+      await act(async () => {
+        prep2P2.resolve(new Blob(['p2-fresh'], { type: 'image/jpeg' }));
+        await Promise.resolve();
+      });
+
+      const shareBtn = await screen.findByRole('button', {
+        name: 'Поделиться / Сохранить',
+      });
+
+      // Позднее завершение подготовки 1 не должно перезаписать активный пакет.
+      await act(async () => {
+        prep1P1.resolve(new Blob(['p1-late'], { type: 'image/jpeg' }));
+        await Promise.resolve();
+      });
+
+      // Прямой синхронный клик без предшествующего await.
+      fireEvent.click(shareBtn);
+      expect(shareMock).toHaveBeenCalledTimes(1);
+      const files = (shareMock.mock.calls[0]?.[0]?.files ?? []) as File[];
+      expect(files.map((f) => f.name)).toEqual([p2.fileName]);
+      expect(
+        await screen.findByText(/Системное меню закрыто/i),
+      ).toBeInTheDocument();
+    });
+
+    it('аннулирует поштучный fallback-список при изменении выбора (canShare === false)', async () => {
+      const user = userEvent.setup();
+      const p1 = createPhoto({
+        id: 'p-1',
+        date: new Date(2026, 11, 21, 12, 0, 2),
+      });
+      const p2 = createPhoto({
+        id: 'p-2',
+        date: new Date(2026, 11, 21, 12, 0, 1),
+      });
+      const { db } = createMockDb([p1, p2]);
+
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(async () => undefined),
+      });
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => false),
+      });
+
+      render(
+        <GalleryScreen
+          db={db}
+          env={createEnv()}
+          dbUnavailable={false}
+          initialSelectedPhotoId={null}
+          galleryRevision={0}
+          onClearInitialPhoto={vi.fn()}
+          onPhotoDeleted={vi.fn(async () => undefined)}
+          onOpenManualIosSave={vi.fn()}
+          onNavigateToCamera={vi.fn()}
+        />,
+      );
+
+      await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
+      );
+
+      expect(
+        await screen.findByText('Поштучное сохранение выбранных файлов:'),
+      ).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Сохранить' })).toHaveLength(2);
+
+      // Изменение выбора немедленно очищает устаревший список.
+      await user.click(
+        screen.getByRole('button', {
+          name: new RegExp(`Снять выбор снимок ${p1.fileName}`),
+        }),
+      );
+      expect(
+        screen.queryByText('Поштучное сохранение выбранных файлов:'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Сохранить' }),
+      ).not.toBeInTheDocument();
+    });
   });
 });

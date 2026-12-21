@@ -11,7 +11,9 @@ import { formatCoordinates } from '../../capture/position';
 import { formatLocalDateHeader } from '../../capture/time';
 import { ATTRIBUTION, CAPTURE_CONFIG } from '../../config/constants';
 import {
+  buildSelectionKey,
   exportSingleFallback,
+  isPreparedExportMatching,
   prepareExport,
   sharePreparedFiles,
   validateExportBatch,
@@ -43,6 +45,16 @@ interface PhotoGroup {
   localDateKey: string;
   label: string;
   items: PhotoMetadata[];
+}
+
+interface BatchFallbackItem {
+  photoId: string;
+  file: File;
+}
+
+interface BatchFallbackState {
+  selectionKey: string;
+  items: BatchFallbackItem[];
 }
 
 function formatBytes(bytes: number): string {
@@ -98,7 +110,16 @@ export function GalleryScreen({
   const [preparedBatch, setPreparedBatch] = useState<PreparedExport | null>(null);
   const [isPreparingBatch, setIsPreparingBatch] = useState(false);
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
-  const [batchFallbackFiles, setBatchFallbackFiles] = useState<File[] | null>(null);
+  const [batchFallback, setBatchFallback] = useState<BatchFallbackState | null>(null);
+
+  const prepVersionRef = useRef(0);
+  const inFlightPrepKeyRef = useRef<string | null>(null);
+  const selectedIdsKeyRef = useRef('');
+  const unmountedRef = useRef(false);
+  const photosRef = useRef<PhotoMetadata[]>(photos);
+  photosRef.current = photos;
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  selectedIdsRef.current = selectedIds;
 
   // Полноэкранный просмотр
   const [activePhoto, setActivePhoto] = useState<PhotoMetadata | null>(null);
@@ -172,9 +193,27 @@ export function GalleryScreen({
     [db],
   );
 
+  const invalidateBatchPreparation = useCallback(
+    (options?: { keepMessage?: boolean }) => {
+      prepVersionRef.current += 1;
+      inFlightPrepKeyRef.current = null;
+      setIsPreparingBatch(false);
+      setPreparedBatch(null);
+      setBatchFallback(null);
+      if (!options?.keepMessage) {
+        setBatchMessage(null);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
+    unmountedRef.current = false;
     const urlsMap = thumbUrlsRef.current;
     return () => {
+      unmountedRef.current = true;
+      prepVersionRef.current += 1;
+      inFlightPrepKeyRef.current = null;
       loadGenRef.current += 1;
       for (const url of urlsMap.values()) {
         try {
@@ -189,10 +228,16 @@ export function GalleryScreen({
 
   // Первичная загрузка и обновление списка при galleryRevision
   useEffect(() => {
+    invalidateBatchPreparation();
+
     if (dbUnavailable) {
       loadGenRef.current += 1;
       revokeAllThumbUrls();
+      photosRef.current = [];
+      selectedIdsRef.current = new Set();
+      selectedIdsKeyRef.current = '';
       setPhotos([]);
+      setSelectedIds(new Set());
       setNextCursor(null);
       setHasMore(false);
       setIsLoading(false);
@@ -204,29 +249,48 @@ export function GalleryScreen({
     revokeAllThumbUrls();
     setIsLoading(true);
     setLoadError(null);
-    setPreparedBatch(null);
-    setBatchFallbackFiles(null);
 
     void (async () => {
       try {
         const page = await db.getPhotosPage(CAPTURE_CONFIG.GALLERY_PAGE_SIZE, null);
-        if (loadGenRef.current !== generation) {
+        if (loadGenRef.current !== generation || unmountedRef.current) {
           return;
         }
+        const validIds = new Set(page.items.map((item) => item.id));
+        const prunedSelected = new Set<string>();
+        for (const id of selectedIdsRef.current) {
+          if (validIds.has(id)) {
+            prunedSelected.add(id);
+          }
+        }
+        photosRef.current = page.items;
+        selectedIdsRef.current = prunedSelected;
+        selectedIdsKeyRef.current = buildSelectionKey(
+          page.items.filter((item) => prunedSelected.has(item.id)).map((item) => item.id),
+        );
+        invalidateBatchPreparation();
         setPhotos(page.items);
+        setSelectedIds(prunedSelected);
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
         setIsLoading(false);
         void loadThumbnailsForItems(page.items, generation);
       } catch {
-        if (loadGenRef.current !== generation) {
+        if (loadGenRef.current !== generation || unmountedRef.current) {
           return;
         }
         setLoadError('Не удалось загрузить список снимков из локального хранилища.');
         setIsLoading(false);
       }
     })();
-  }, [db, dbUnavailable, galleryRevision, loadThumbnailsForItems, revokeAllThumbUrls]);
+  }, [
+    db,
+    dbUnavailable,
+    galleryRevision,
+    invalidateBatchPreparation,
+    loadThumbnailsForItems,
+    revokeAllThumbUrls,
+  ]);
 
   // Открытие снимка по initialSelectedPhotoId (например, нажатие миниатюры с экрана Камеры)
   useEffect(() => {
@@ -294,7 +358,9 @@ export function GalleryScreen({
           return;
         }
         createdUrl = URL.createObjectURL(blob);
-        const prepared = prepareExport([{ blob, fileName: activePhoto.fileName }]);
+        const prepared = prepareExport([
+          { id: activePhoto.id, blob, fileName: activePhoto.fileName },
+        ]);
         setViewerImageUrl(createdUrl);
         setViewerBlob(blob);
         setViewerPrepared(prepared);
@@ -375,64 +441,122 @@ export function GalleryScreen({
     [photos, selectedIds],
   );
 
+  const currentSelectedIds = useMemo(
+    () => selectedPhotos.map((photo) => photo.id),
+    [selectedPhotos],
+  );
+
+  const currentSelectionKey = useMemo(
+    () => buildSelectionKey(currentSelectedIds),
+    [currentSelectedIds],
+  );
+
+  selectedIdsKeyRef.current = currentSelectionKey;
+
+  const hasValidPreparedBatch = useMemo(
+    () => isPreparedExportMatching(preparedBatch, currentSelectedIds),
+    [preparedBatch, currentSelectedIds],
+  );
+
   const batchValidation = useMemo(
     () => validateExportBatch(selectedPhotos),
     [selectedPhotos],
   );
 
   const toggleSelectionMode = () => {
-    setSelectionMode((prev) => {
-      const next = !prev;
-      if (!next) {
-        setSelectedIds(new Set());
-        setPreparedBatch(null);
-        setBatchFallbackFiles(null);
-        setBatchMessage(null);
-      }
-      return next;
-    });
+    const next = !selectionMode;
+    setSelectionMode(next);
+    if (!next) {
+      const emptySet = new Set<string>();
+      selectedIdsRef.current = emptySet;
+      selectedIdsKeyRef.current = '';
+      setSelectedIds(emptySet);
+    }
+    invalidateBatchPreparation();
   };
 
   const togglePhotoSelection = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-    // При смене выбора обязательно сбрасываем подготовленный пакет и резервный список.
-    setPreparedBatch(null);
-    setBatchFallbackFiles(null);
-    setBatchMessage(null);
+    const next = new Set(selectedIdsRef.current);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    selectedIdsRef.current = next;
+    selectedIdsKeyRef.current = buildSelectionKey(
+      photosRef.current.filter((photo) => next.has(photo.id)).map((photo) => photo.id),
+    );
+    setSelectedIds(next);
+    // При смене выбора обязательно аннулируем любую активную и готовую подготовку.
+    invalidateBatchPreparation();
   };
 
   const handlePrepareBatch = async () => {
-    if (!batchValidation.ok || isPreparingBatch) {
+    const targetPhotos = photosRef.current.filter((photo) =>
+      selectedIdsRef.current.has(photo.id),
+    );
+    const targetIds = targetPhotos.map((photo) => photo.id);
+    const targetKey = buildSelectionKey(targetIds);
+    const validation = validateExportBatch(targetPhotos);
+
+    if (!validation.ok) {
       return;
     }
+    if (isPreparingBatch && inFlightPrepKeyRef.current === targetKey) {
+      return;
+    }
+
+    const myVersion = ++prepVersionRef.current;
+    inFlightPrepKeyRef.current = targetKey;
     setIsPreparingBatch(true);
+    setPreparedBatch(null);
+    setBatchFallback(null);
     setBatchMessage(null);
-    setBatchFallbackFiles(null);
+
+    const isStale = (): boolean =>
+      unmountedRef.current ||
+      prepVersionRef.current !== myVersion ||
+      selectedIdsKeyRef.current !== targetKey;
+
     try {
-      const entries: Array<{ blob: Blob; fileName: string }> = [];
-      for (const photo of selectedPhotos) {
-        const blob = await db.getImageBlob(photo.id);
-        if (blob) {
-          entries.push({ blob, fileName: photo.fileName });
+      const entries: Array<{ id: string; blob: Blob; fileName: string }> = [];
+      for (const photo of targetPhotos) {
+        if (isStale()) {
+          return;
         }
+        const blob = await db.getImageBlob(photo.id);
+        if (isStale()) {
+          return;
+        }
+        if (!blob) {
+          setBatchMessage(
+            'Один из выбранных снимков больше недоступен. Обновите выбор и повторите подготовку.',
+          );
+          setPreparedBatch(null);
+          setBatchFallback(null);
+          return;
+        }
+        entries.push({ id: photo.id, blob, fileName: photo.fileName });
       }
-      if (entries.length === 0) {
-        setBatchMessage('Не удалось прочитать выбранные файлы для выгрузки.');
-        setPreparedBatch(null);
+
+      if (isStale()) {
         return;
       }
+
       const prepared = prepareExport(entries);
+      if (!isPreparedExportMatching(prepared, targetIds) || isStale()) {
+        return;
+      }
+
       setPreparedBatch(prepared);
       if (!prepared.canShareFiles && prepared.files.length > 1) {
-        setBatchFallbackFiles(prepared.files);
+        setBatchFallback({
+          selectionKey: targetKey,
+          items: prepared.files.map((file, index) => ({
+            photoId: prepared.photoIds[index],
+            file,
+          })),
+        });
         setBatchMessage(
           'Системная отправка нескольких файлов не поддерживается в этом браузере. Сохраните снимки по одному ниже.',
         );
@@ -442,19 +566,37 @@ export function GalleryScreen({
         );
       }
     } catch {
+      if (isStale()) {
+        return;
+      }
       setBatchMessage('Ошибка подготовки выбранных файлов.');
       setPreparedBatch(null);
+      setBatchFallback(null);
     } finally {
-      setIsPreparingBatch(false);
+      if (!unmountedRef.current && prepVersionRef.current === myVersion) {
+        inFlightPrepKeyRef.current = null;
+        setIsPreparingBatch(false);
+      }
     }
   };
 
   const handleShareBatch = () => {
-    if (!preparedBatch) {
+    const liveSelectedIds = photosRef.current
+      .filter((photo) => selectedIdsRef.current.has(photo.id))
+      .map((photo) => photo.id);
+
+    if (!isPreparedExportMatching(preparedBatch, liveSelectedIds) || !preparedBatch) {
+      invalidateBatchPreparation({ keepMessage: true });
+      setBatchMessage('Выбор снимков изменился. Подготовьте пакет заново.');
       return;
     }
+
+    const prepared = preparedBatch;
     // Вызываем sharePreparedFiles напрямую из обработчика клика без предшествующего await.
-    void sharePreparedFiles(preparedBatch, env).then((outcome) => {
+    void sharePreparedFiles(prepared, env).then((outcome) => {
+      if (unmountedRef.current) {
+        return;
+      }
       switch (outcome.status) {
         case 'shared':
           setBatchMessage(
@@ -462,7 +604,9 @@ export function GalleryScreen({
           );
           break;
         case 'cancelled':
-          setBatchMessage(null);
+          if (selectedIdsKeyRef.current === prepared.selectionKey) {
+            setBatchMessage(null);
+          }
           break;
         case 'downloaded':
           setBatchMessage(
@@ -473,7 +617,16 @@ export function GalleryScreen({
           onOpenManualIosSave(outcome.blob, outcome.fileName);
           break;
         case 'fallback-per-file':
-          setBatchFallbackFiles(preparedBatch.files);
+          if (selectedIdsKeyRef.current !== prepared.selectionKey) {
+            return;
+          }
+          setBatchFallback({
+            selectionKey: prepared.selectionKey,
+            items: prepared.files.map((file, index) => ({
+              photoId: prepared.photoIds[index],
+              file,
+            })),
+          });
           setBatchMessage(outcome.reason);
           break;
         case 'error':
@@ -483,13 +636,22 @@ export function GalleryScreen({
     });
   };
 
-  const handleSingleFallbackFromFile = (file: File) => {
-    const outcome = exportSingleFallback(file, file.name, env);
+  const handleSingleFallbackFromFile = (entry: BatchFallbackItem) => {
+    if (
+      !batchFallback ||
+      batchFallback.selectionKey !== selectedIdsKeyRef.current ||
+      !selectedIdsRef.current.has(entry.photoId)
+    ) {
+      invalidateBatchPreparation({ keepMessage: true });
+      setBatchMessage('Выбор снимков изменился. Подготовьте пакет заново.');
+      return;
+    }
+    const outcome = exportSingleFallback(entry.file, entry.file.name, env);
     if (outcome.status === 'manual-ios') {
       onOpenManualIosSave(outcome.blob, outcome.fileName);
     } else if (outcome.status === 'downloaded') {
       setBatchMessage(
-        `Загрузка файла ${file.name} запущена. Локальная копия остаётся в GeoProof.`,
+        `Загрузка файла ${entry.file.name} запущена. Локальная копия остаётся в GeoProof.`,
       );
     } else if (outcome.status === 'error') {
       setBatchMessage(outcome.message);
@@ -702,18 +864,16 @@ export function GalleryScreen({
         });
       }
 
-      setSelectedIds((prev) => {
-        if (!prev.has(deletedId)) {
-          return prev;
-        }
-        const next = new Set(prev);
-        next.delete(deletedId);
-        return next;
-      });
-      setPreparedBatch(null);
-      setBatchFallbackFiles(null);
-
-      const remaining = photos.filter((item) => item.id !== deletedId);
+      const remaining = photosRef.current.filter((item) => item.id !== deletedId);
+      const nextSelected = new Set(selectedIdsRef.current);
+      nextSelected.delete(deletedId);
+      photosRef.current = remaining;
+      selectedIdsRef.current = nextSelected;
+      selectedIdsKeyRef.current = buildSelectionKey(
+        remaining.filter((item) => nextSelected.has(item.id)).map((item) => item.id),
+      );
+      invalidateBatchPreparation();
+      setSelectedIds(nextSelected);
       setPhotos(remaining);
       setDeleteDialogOpen(false);
 
@@ -805,7 +965,9 @@ export function GalleryScreen({
                 : `Подготовить пакет (${selectedPhotos.length})`}
             </button>
 
-            {preparedBatch && (preparedBatch.canShareFiles || preparedBatch.files.length === 1) ? (
+            {hasValidPreparedBatch &&
+            preparedBatch &&
+            (preparedBatch.canShareFiles || preparedBatch.files.length === 1) ? (
               <button
                 type="button"
                 className={styles.primaryBtn}
@@ -822,16 +984,18 @@ export function GalleryScreen({
             </div>
           ) : null}
 
-          {batchFallbackFiles && batchFallbackFiles.length > 0 ? (
+          {batchFallback &&
+          batchFallback.selectionKey === currentSelectionKey &&
+          batchFallback.items.length > 0 ? (
             <div className={styles.fallbackList}>
               <p className={styles.fallbackTitle}>Поштучное сохранение выбранных файлов:</p>
-              {batchFallbackFiles.map((file) => (
-                <div key={file.name} className={styles.fallbackItem}>
-                  <span className={styles.fallbackName}>{file.name}</span>
+              {batchFallback.items.map((entry) => (
+                <div key={entry.photoId} className={styles.fallbackItem}>
+                  <span className={styles.fallbackName}>{entry.file.name}</span>
                   <button
                     type="button"
                     className={styles.secondaryBtn}
-                    onClick={() => handleSingleFallbackFromFile(file)}
+                    onClick={() => handleSingleFallbackFromFile(entry)}
                   >
                     Сохранить
                   </button>
@@ -975,131 +1139,137 @@ export function GalleryScreen({
             </div>
           </div>
 
-          <div
-            className={`${styles.viewerStage} ${zoom > 1 ? styles.viewerStageZoomed : ''}`}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
-            onDoubleClick={handleToggleDoubleClickZoom}
-          >
-            {isViewerLoading ? (
-              <p className={styles.emptyText}>Загрузка изображения…</p>
-            ) : viewerError ? (
-              <div className={styles.bannerError} role="alert">
-                {viewerError}
-              </div>
-            ) : viewerImageUrl ? (
-              <img
-                src={viewerImageUrl}
-                alt={`Снимок ${activePhoto.fileName}`}
-                className={`${styles.viewerImg} ${zoom > 1 ? styles.viewerImgZoomed : ''}`}
-                style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}
-              />
-            ) : null}
-          </div>
-
-          <div className={styles.viewerNavRow}>
-            <button
-              type="button"
-              className={styles.secondaryBtn}
-              disabled={!canGoPrev}
-              onClick={goPrev}
+          <div className={styles.viewerBody}>
+            <div
+              className={`${styles.viewerStage} ${zoom > 1 ? styles.viewerStageZoomed : ''}`}
+              onTouchStart={handleTouchStart}
+              onTouchEnd={handleTouchEnd}
+              onDoubleClick={handleToggleDoubleClickZoom}
             >
-              Предыдущий
-            </button>
-            <button
-              type="button"
-              className={styles.secondaryBtn}
-              disabled={!canGoNext}
-              onClick={goNext}
-            >
-              Следующий
-            </button>
-          </div>
-
-          <div className={styles.viewerDetails}>
-            <dl className={styles.detailList}>
-              <dt className={styles.detailTerm}>Время съёмки</dt>
-              <dd className={styles.detailValue}>
-                {activePhoto.timestamp.formattedStampTime}
-              </dd>
-
-              <dt className={styles.detailTerm}>Файл</dt>
-              <dd className={styles.detailValue}>
-                {activePhoto.fileName} ({formatBytes(activePhoto.sizeBytes)},{' '}
-                {activePhoto.width}×{activePhoto.height})
-              </dd>
-
-              <dt className={styles.detailTerm}>Координаты</dt>
-              <dd className={styles.detailValue}>
-                {activePhoto.position
-                  ? formatCoordinates(activePhoto.position)
-                  : 'Геопозиция недоступна'}
-              </dd>
-
-              {activePhoto.position !== null ? (
-                <>
-                  <dt className={styles.detailTerm}>Адрес</dt>
-                  <dd className={styles.detailValue}>
-                    {activePhoto.addressStatus === 'resolved' && activePhoto.address
-                      ? `≈ ${activePhoto.address.displayText}`
-                      : activePhoto.addressStatus === 'unavailable'
-                        ? 'Адрес недоступен'
-                        : 'Определение адреса было выключено'}
-                  </dd>
-                </>
+              {isViewerLoading ? (
+                <p className={styles.emptyText}>Загрузка изображения…</p>
+              ) : viewerError ? (
+                <div className={styles.bannerError} role="alert">
+                  {viewerError}
+                </div>
+              ) : viewerImageUrl ? (
+                <img
+                  src={viewerImageUrl}
+                  alt={`Снимок ${activePhoto.fileName}`}
+                  className={`${styles.viewerImg} ${zoom > 1 ? styles.viewerImgZoomed : ''}`}
+                  style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}
+                />
               ) : null}
-            </dl>
+            </div>
 
-            {activePhoto.addressStatus === 'resolved' && activePhoto.address ? (
-              <div className={styles.attributionRow}>
-                <span>Источники данных адреса:</span>
-                <a
-                  href={ATTRIBUTION.OSM_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+            <div className={styles.viewerSidebar}>
+              <div className={styles.viewerNavRow}>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  disabled={!canGoPrev}
+                  onClick={goPrev}
                 >
-                  {ATTRIBUTION.OSM_TEXT}
-                </a>
-                <a
-                  href={ATTRIBUTION.GEOAPIFY_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  Предыдущий
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  disabled={!canGoNext}
+                  onClick={goNext}
                 >
-                  {ATTRIBUTION.GEOAPIFY_TEXT}
-                </a>
+                  Следующий
+                </button>
               </div>
-            ) : null}
 
-            {viewerMessage ? (
-              <div className={styles.bannerInfo} role="status">
-                {viewerMessage}
+              <div className={styles.viewerDetails}>
+                <div className={styles.viewerMetaScroll}>
+                  <dl className={styles.detailList}>
+                    <dt className={styles.detailTerm}>Время съёмки</dt>
+                    <dd className={styles.detailValue}>
+                      {activePhoto.timestamp.formattedStampTime}
+                    </dd>
+
+                    <dt className={styles.detailTerm}>Файл</dt>
+                    <dd className={styles.detailValue}>
+                      {activePhoto.fileName} ({formatBytes(activePhoto.sizeBytes)},{' '}
+                      {activePhoto.width}×{activePhoto.height})
+                    </dd>
+
+                    <dt className={styles.detailTerm}>Координаты</dt>
+                    <dd className={styles.detailValue}>
+                      {activePhoto.position
+                        ? formatCoordinates(activePhoto.position)
+                        : 'Геопозиция недоступна'}
+                    </dd>
+
+                    {activePhoto.position !== null ? (
+                      <>
+                        <dt className={styles.detailTerm}>Адрес</dt>
+                        <dd className={styles.detailValue}>
+                          {activePhoto.addressStatus === 'resolved' && activePhoto.address
+                            ? `≈ ${activePhoto.address.displayText}`
+                            : activePhoto.addressStatus === 'unavailable'
+                              ? 'Адрес недоступен'
+                              : 'Определение адреса было выключено'}
+                        </dd>
+                      </>
+                    ) : null}
+                  </dl>
+
+                  {activePhoto.addressStatus === 'resolved' && activePhoto.address ? (
+                    <div className={styles.attributionRow}>
+                      <span>Источники данных адреса:</span>
+                      <a
+                        href={ATTRIBUTION.OSM_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {ATTRIBUTION.OSM_TEXT}
+                      </a>
+                      <a
+                        href={ATTRIBUTION.GEOAPIFY_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {ATTRIBUTION.GEOAPIFY_TEXT}
+                      </a>
+                    </div>
+                  ) : null}
+
+                  {viewerMessage ? (
+                    <div className={styles.bannerInfo} role="status">
+                      {viewerMessage}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className={styles.viewerActions}>
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    disabled={!viewerPrepared}
+                    onClick={handleViewerShare}
+                  >
+                    Поделиться / Сохранить
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={!viewerBlob}
+                    onClick={handleViewerDownload}
+                  >
+                    Скачать
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.dangerBtn}
+                    onClick={(event) => handleOpenDeleteDialog(event.currentTarget)}
+                  >
+                    Удалить
+                  </button>
+                </div>
               </div>
-            ) : null}
-
-            <div className={styles.viewerActions}>
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                disabled={!viewerPrepared}
-                onClick={handleViewerShare}
-              >
-                Поделиться / Сохранить
-              </button>
-              <button
-                type="button"
-                className={styles.secondaryBtn}
-                disabled={!viewerBlob}
-                onClick={handleViewerDownload}
-              >
-                Скачать
-              </button>
-              <button
-                type="button"
-                className={styles.dangerBtn}
-                onClick={(event) => handleOpenDeleteDialog(event.currentTarget)}
-              >
-                Удалить
-              </button>
             </div>
           </div>
 

@@ -62,10 +62,40 @@ export function canShareFiles(files: File[]): boolean {
   }
 }
 
+export function buildSelectionKey(ids: readonly string[]): string {
+  return ids.join('\0');
+}
+
+export function isPreparedExportMatching(
+  prepared: PreparedExport | null,
+  currentIds: readonly string[],
+): boolean {
+  if (prepared === null) {
+    return false;
+  }
+  if (
+    prepared.photoIds.length !== currentIds.length ||
+    prepared.files.length !== currentIds.length
+  ) {
+    return false;
+  }
+  if (prepared.selectionKey !== buildSelectionKey(currentIds)) {
+    return false;
+  }
+  for (let i = 0; i < currentIds.length; i += 1) {
+    if (prepared.photoIds[i] !== currentIds[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function prepareExport(
-  items: Array<{ blob: Blob; fileName: string }>,
+  items: Array<{ id?: string; blob: Blob; fileName: string }>,
 ): PreparedExport {
   const files = createExportFiles(items);
+  const photoIds = items.map((item, idx) => item.id ?? `${item.fileName}#${idx}`);
+  const selectionKey = buildSelectionKey(photoIds);
   let totalBytes = 0;
   for (const file of files) {
     totalBytes += file.size;
@@ -74,6 +104,8 @@ export function prepareExport(
     files,
     canShareFiles: canShareFiles(files),
     totalBytes,
+    photoIds,
+    selectionKey,
   };
 }
 
