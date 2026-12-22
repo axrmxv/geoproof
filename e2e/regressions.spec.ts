@@ -1273,8 +1273,12 @@ test.describe('Регрессия 6: мобильная компоновка, в
     await page.goto('/', { waitUntil: 'load' });
 
     const openCameraBtn = page.getByRole('button', { name: 'Открыть камеру' });
+    const intro = page.getByRole('main', { name: 'Первый вход в GeoProof' });
+    const logo = intro.locator('img[src="/favicon.svg"]');
+    await logo.evaluate((image) => (image as unknown as { decode(): Promise<void> }).decode());
     for (const vp of viewports) {
       await page.setViewportSize(vp);
+      await expectBoxInsideViewport(logo, vp, 'Логотип GeoProof');
       await expectBoxInsideViewport(
         openCameraBtn,
         vp,
@@ -1282,6 +1286,81 @@ test.describe('Регрессия 6: мобильная компоновка, в
         48,
       );
     }
+    const guide = intro.getByText('Установите на главный экран');
+    const steps = intro.getByText(/В Safari нажмите/);
+    await expect(steps).toBeHidden();
+    await guide.click();
+    await expect(steps).toBeVisible();
+    await guide.click();
+    await expect(steps).toBeHidden();
+  });
+
+  test('Миниатюра после съёмки не сдвигает спуск и настройки за край экрана', async ({
+    page, browserName,
+  }) => {
+    test.skip(browserName === 'webkit', WEBKIT_CAMERA_SKIP_REASON);
+    await installSyntheticDevice(page, { width: 1080, height: 1920 });
+    await page.setViewportSize({ width: 393, height: 700 });
+    await page.goto('/');
+    const shutter = await openCameraReady(page);
+    const controls = page.getByRole('navigation', { name: 'Управление камерой' });
+    const settings = controls.getByRole('button', { name: 'Настройки' });
+    const thumb = controls.getByRole('img', { name: 'Последний снимок' });
+    await shutter.click();
+    await expect(thumb).toBeVisible();
+    await thumb.evaluate((image) => (image as unknown as { decode(): Promise<void> }).decode());
+
+    for (const vp of [
+      { width: 393, height: 700 },
+      { width: 320, height: 568 },
+      { width: 844, height: 390 },
+    ]) {
+      await page.setViewportSize(vp);
+      for (const button of await controls.getByRole('button').all()) {
+        await expectBoxInsideViewport(button, vp, 'Кнопка после сохранения кадра', 48);
+      }
+      const box = await shutter.boundingBox();
+      if (vp.height > vp.width && box) {
+        expect(Math.abs(box.x + box.width / 2 - vp.width / 2)).toBeLessThan(1);
+      }
+      await settings.click({ trial: true });
+    }
+  });
+
+  test('Просмотр снимка поверх навигации на узком экране с отдельным слоем прокрутки', async ({
+    page, browserName,
+  }) => {
+    test.skip(browserName === 'webkit', WEBKIT_CAMERA_SKIP_REASON);
+    await installSyntheticDevice(page, { width: 1080, height: 1920 });
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.goto('/');
+    const shutter = await openCameraReady(page);
+    await shutter.click();
+    await page.getByRole('button', { name: 'Открыть последний снимок' }).click();
+    const viewer = page.getByRole('dialog');
+    await expect(viewer.getByRole('img')).toBeVisible();
+    // Воспроизводим отдельный контекст наложения прокручиваемой области в Safari.
+    await page.locator('main').evaluate((main) => {
+      (main as unknown as { style: { isolation: string } }).style.isolation = 'isolate';
+    });
+    const remove = viewer.getByRole('button', { name: 'Удалить', exact: true });
+    const share = viewer.getByRole('button', { name: 'Поделиться / Сохранить' });
+    for (const vp of [
+      { width: 393, height: 852 },
+      { width: 320, height: 568 },
+      { width: 844, height: 390 },
+    ]) {
+      await page.setViewportSize(vp);
+      for (const button of [remove, share, viewer.getByRole('button', { name: 'Скачать' })]) {
+        await expectBoxInsideViewport(button, vp, 'Действие с фото', 48);
+        await button.click({ trial: true, timeout: 2000 });
+      }
+      await remove.click();
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Отмена' }).click();
+      await expect(viewer).toBeVisible();
+    }
+    await viewer.getByRole('button', { name: 'Закрыть' }).click();
+    await expect(page.getByRole('navigation', { name: 'Основная навигация' })).toBeVisible();
   });
 
   test('6b. Камера после прокрутки, повороты, верхний баннер обновления и полноэкранный просмотр в ландшафте', async ({

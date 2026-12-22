@@ -1,14 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0b1017"/>
-  <rect x="36" y="36" width="440" height="440" rx="84" fill="#131d2b" stroke="#22c55e" stroke-width="14"/>
-  <!-- Corner viewfinder brackets -->
-  <path d="M116 176 V128 H164" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M396 176 V128 H348" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M116 336 V384 H164" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M396 336 V384 H348" fill="none" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Location pin silhouette -->
-  <path d="M256 144 C205 144 166 183 166 232 C166 296 256 376 256 376 C256 376 346 296 346 232 C346 183 307 144 256 144 Z" fill="#22c55e"/>
-  <!-- Inner aperture circle -->
-  <circle cx="256" cy="230" r="44" fill="#0b1017"/>
-  <circle cx="256" cy="230" r="18" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sky" x2=".42" y2="1">
+      <stop stop-color="#57e5ff"/>
+      <stop offset=".46" stop-color="#1689ff"/>
+      <stop offset="1" stop-color="#1643d8"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".22" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d4f4ff"/>
+    </linearGradient>
+    <linearGradient id="lens" x2=".35" y2="1">
+      <stop stop-color="#061b69"/><stop offset=".5" stop-color="#1359e8"/>
+      <stop offset="1" stop-color="#41ddff"/>
+    </linearGradient>
+    <radialGradient id="flare" cx=".28" cy=".09" r=".92">
+      <stop stop-color="white" stop-opacity=".42"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect id="background" width="512" height="512" rx="116" fill="url(#sky)"/>
+  <g id="mark">
+    <path d="M170 100h-30a48 48 0 0 0-48 48v30m328 0v-30a48 48 0 0 0-48-48h-30M92 334v30a48 48 0 0 0 48 48h30m172 0h30a48 48 0 0 0 48-48v-30"
+          fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" opacity=".94"/>
+    <path id="pin" fill="url(#glass)" fill-rule="evenodd" d="M256 113c-65 0-117 51-117 116 0 63 61 125 105 165q12 11 24 0c44-40 105-102 105-165 0-65-52-116-117-116Z M256 155a74 74 0 1 1 0 148 74 74 0 1 1 0-148Z"/>
+    <circle cx="256" cy="229" r="74.5" fill="url(#lens)"/>
+    <circle cx="256" cy="229" r="49" fill="#071c66"/>
+    <circle cx="256" cy="229" r="35" fill="#082c96"/>
+    <circle cx="256" cy="229" r="21" fill="#040f44"/>
+    <circle cx="256" cy="229" r="49" fill="url(#flare)"/>
+    <circle cx="239" cy="208" r="11" fill="white"/>
+    <circle cx="277" cy="251" r="6" fill="#65eaff"/>
+  </g>
 </svg>

@@ -23,6 +23,7 @@ import type {
   SwUpdateState,
 } from '../types/geoproof';
 import styles from './App.module.css';
+import { Icon } from './Icon';
 import { ManualIosSaveModal } from './ManualIosSaveModal';
 
 interface AppRuntime {
@@ -674,6 +675,7 @@ export function App() {
               aria-current={isActive ? 'page' : undefined}
               onClick={() => setScreen(item.id)}
             >
+              <Icon name={item.id} size={24} />
               {item.label}
             </button>
           );

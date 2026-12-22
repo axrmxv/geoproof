@@ -25,6 +25,7 @@ import type {
   ScreenId,
   SwUpdateState,
 } from '../../types/geoproof';
+import { Icon } from '../../app/Icon';
 import styles from './CameraScreen.module.css';
 
 export interface CameraScreenProps {
@@ -100,7 +101,7 @@ function getPermissionRecoveryHint(env: EnvironmentInfo): string {
 }
 
 function getGeoStatusView(liveGeo: LiveGeoState): {
-  icon: string;
+  icon: 'warning' | 'location' | 'pin';
   label: string;
   tone: 'ok' | 'warn' | 'error' | 'neutral';
 } {
@@ -108,7 +109,7 @@ function getGeoStatusView(liveGeo: LiveGeoState): {
     case 'ready': {
       const acc = liveGeo.position ? Math.round(liveGeo.position.accuracy) : 0;
       return {
-        icon: '●',
+        icon: 'location',
         label: `Точность ±${acc} м`,
         tone: 'ok',
       };
@@ -116,38 +117,38 @@ function getGeoStatusView(liveGeo: LiveGeoState): {
     case 'low-accuracy': {
       const acc = liveGeo.position ? Math.round(liveGeo.position.accuracy) : 0;
       return {
-        icon: '▲',
+        icon: 'warning',
         label: `Низкая точность ±${acc} м`,
         tone: 'warn',
       };
     }
     case 'stale':
       return {
-        icon: '▲',
+        icon: 'warning',
         label: 'Координаты устарели',
         tone: 'warn',
       };
     case 'denied':
       return {
-        icon: '✕',
+        icon: 'warning',
         label: 'Доступ к геолокации запрещён',
         tone: 'error',
       };
     case 'timeout':
       return {
-        icon: '▲',
+        icon: 'warning',
         label: 'Истекло ожидание координат',
         tone: 'warn',
       };
     case 'unavailable':
       return {
-        icon: '✕',
+        icon: 'warning',
         label: 'Геолокация недоступна',
         tone: 'error',
       };
     case 'unsupported':
       return {
-        icon: '✕',
+        icon: 'warning',
         label: 'Геолокация не поддерживается',
         tone: 'error',
       };
@@ -155,7 +156,7 @@ function getGeoStatusView(liveGeo: LiveGeoState): {
     case 'idle':
     default:
       return {
-        icon: '◎',
+        icon: 'pin',
         label: 'Ищем координаты',
         tone: 'neutral',
       };
@@ -896,9 +897,10 @@ export function CameraScreen({
       <main className={styles.onboardingContainer} aria-label="Первый вход в GeoProof">
         <div className={styles.onboardingInner}>
           <header className={styles.onboardingHeader}>
+            <img className={styles.logo} src="/favicon.svg" alt="" width="90" height="90" />
             <h1 className={styles.brandTitle}>GeoProof</h1>
             <p className={styles.brandSubtitle}>
-              Локальная фотофиксация с отметкой времени и геопозиции на устройстве.
+              Фотографии с отметкой времени<br />и координатами места съёмки
             </p>
           </header>
 
@@ -925,27 +927,59 @@ export function CameraScreen({
             className={styles.primaryButton}
             onClick={onDismissOnboarding}
           >
+            <Icon name="camera" size={23} />
             Открыть камеру
           </button>
 
           <section className={styles.card} aria-label="Разрешения и хранение">
-            <h2 className={styles.cardTitle}>Как это работает</h2>
             <ul className={styles.infoList}>
               <li>
-                <strong>Камера</strong> нужна для получения снимка прямо в браузере.
+                <span className={styles.iconTile}><Icon name="location" size={19} /></span>
+                <div>
+                  <strong>Геопозиция</strong>
+                  Только пока открыта камера
+                </div>
               </li>
               <li>
-                <strong>Геолокация</strong> используется только при активной камере для
-                отметки координат и точности на штампе.
-              </li>
-              <li>
-                <strong>Локальное хранение:</strong> фотографии остаются на вашем
-                устройстве в GeoProof и не отправляются на наш сервер. Чтобы перенести
-                снимок в системные «Фото» или отправить его, нажмите «Поделиться /
-                Сохранить».
+                <span className={styles.iconTile}><Icon name="lock" size={20} /></span>
+                <div>
+                  <strong>Снимки на устройстве</strong>
+                  Фото остаются в GeoProof. Для экспорта нажмите «Поделиться / Сохранить».
+                </div>
               </li>
             </ul>
           </section>
+
+          {!env.isStandalone && (
+            <section className={styles.card} aria-label="Установка на домашний экран">
+              <details className={styles.installGuide}>
+                <summary>
+                  <Icon name="add" /> Установите на главный экран <Icon name="arrow" size={17} />
+                </summary>
+                <div className={styles.installBlock}>
+                  <p><strong>iPhone</strong> · В Safari нажмите «Поделиться» → «На экран Домой».
+                    Включите «Открывать как веб-приложение», если есть, и нажмите «Добавить».</p>
+                  <p><strong>Android</strong> · В Chrome откройте меню ⋮ → «Установить и создать ярлык» → «Установить».
+                    Обычный ярлык может открыть вкладку.</p>
+                  <p>Safari может очистить данные вкладки после 7 дней без использования.
+                    Выгружайте важные снимки заранее.</p>
+                </div>
+              </details>
+              <p className={styles.switchHint}>
+                Откройте с иконки до первой съёмки.
+                {env.platform === 'ios' && ' В Safari и в приложении разные галереи.'}
+              </p>
+              {swState.canPromptInstall && (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={onPromptInstall}
+                >
+                  Установить GeoProof
+                </button>
+              )}
+            </section>
+          )}
 
           <section className={styles.card} aria-label="Настройка определения адреса">
             <label
@@ -953,26 +987,25 @@ export function CameraScreen({
                 !isGeoapifyReady ? styles.switchRowDisabled : ''
               }`}
             >
-              <span className={styles.switchLabelText}>Определять адрес</span>
+              <span>Определять адрес</span>
               <input
                 type="checkbox"
                 role="switch"
-                className={styles.switchInput}
+                data-switch=""
                 checked={addressEnabled && isGeoapifyReady}
                 disabled={!isGeoapifyReady}
                 aria-checked={addressEnabled && isGeoapifyReady}
                 onChange={(event) => onToggleAddress(event.target.checked)}
               />
             </label>
-            <p className={styles.switchHint}>
-              По умолчанию выключено. При включении координаты кадра и ваш IP-адрес
-              передаются напрямую в сервис Geoapify для определения примерного адреса.
-              Сам снимок никуда не отправляется.
-            </p>
-            {!isGeoapifyReady && (
-              <p className={styles.disabledReason}>
-                Определение адреса отключено: в этой сборке не настроен ключ Geoapify.
-                Локальные координаты и точность продолжают работать как обычно.
+            {isGeoapifyReady ? (
+              <p className={styles.switchHint}>
+                Если включить, Geoapify получит координаты и IP-адрес для поиска адреса.
+                Фотография останется на устройстве.
+              </p>
+            ) : (
+              <p className={styles.switchHint}>
+                В этой сборке не настроен ключ Geoapify. Локальные координаты и точность продолжают работать.
               </p>
             )}
             {addressSaveError && (
@@ -990,44 +1023,6 @@ export function CameraScreen({
               </div>
             )}
           </section>
-
-          {!env.isStandalone && (
-            <section className={styles.card} aria-label="Установка на домашний экран">
-              <h2 className={styles.cardTitle}>Установите на главный экран</h2>
-              <p className={styles.cardText}>
-                Рекомендуем добавить GeoProof на главный экран и запускать с иконки до
-                первой рабочей съёмки. Обычная вкладка также остаётся доступной.
-              </p>
-
-              {swState.canPromptInstall && (
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={onPromptInstall}
-                >
-                  Установить GeoProof
-                </button>
-              )}
-
-              <div className={styles.installBlock}>
-                <p className={styles.installStep}>
-                  <strong>Android (Chrome):</strong> откройте меню ⋮ → «Установить и
-                  создать ярлык» → «Установить». Пункт «Создать ярлык» может открыть
-                  обычную вкладку вместо приложения.
-                </p>
-                <p className={styles.installStep}>
-                  <strong>iPhone (Safari):</strong> нажмите «Поделиться» → «На экран
-                  Домой» → включите «Открывать как веб-приложение» → «Добавить».
-                </p>
-                <p className={styles.iosNote}>
-                  <strong>Важно для iPhone:</strong> история снимков во вкладке Safari и
-                  в приложении с иконки хранится раздельно. Данные обычной вкладки Safari
-                  могут быть очищены системой после 7 дней без использования — выгружайте
-                  важные снимки заранее.
-                </p>
-              </div>
-            </section>
-          )}
         </div>
       </main>
     );
@@ -1061,12 +1056,12 @@ export function CameraScreen({
         : pipelineState.statusMessage;
   const saveStatusIcon =
     saveStatusText === 'Сохранено в GeoProof'
-      ? '✓'
+      ? 'check'
       : pipelineState.queueCount > 0 ||
           pipelineState.isRecovering ||
           Boolean(saveStatusText?.startsWith('Сохраняем'))
-        ? '⏳'
-        : '▲';
+        ? 'clock'
+        : 'warning';
 
   const pending = pipelineState.pendingConfirmation;
 
@@ -1098,7 +1093,7 @@ export function CameraScreen({
           <div className={styles.statusRow}>
             {/* Статус геолокации без aria-live, чтобы диктор не озвучивал каждый тик GPS */}
             <div className={`${styles.statusBadge} ${geoBadgeToneClass}`}>
-              <span aria-hidden="true">{geoView.icon}</span>
+              <Icon name={geoView.icon} size={16} />
               <span>{geoView.label}</span>
             </div>
 
@@ -1116,13 +1111,13 @@ export function CameraScreen({
             <div role="status" aria-live="polite" className={styles.statusRow}>
               {isUpdatingApp && (
                 <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
-                  <span aria-hidden="true">⏳</span>
+                  <Icon name="clock" size={16} />
                   <span>Идёт обновление приложения…</span>
                 </div>
               )}
               {pipelineState.isCanvasBusy && !pipelineState.isCapturingCanvas && (
                 <div className={styles.statusBadge}>
-                  <span aria-hidden="true">⏳</span>
+                  <Icon name="clock" size={16} />
                   <span>Обрабатываем кадр…</span>
                 </div>
               )}
@@ -1136,19 +1131,19 @@ export function CameraScreen({
               )}
               {saveStatusText && (
                 <div className={styles.statusBadge}>
-                  <span aria-hidden="true">{saveStatusIcon}</span>
+                  <Icon name={saveStatusIcon} size={16} />
                   <span>{saveStatusText}</span>
                 </div>
               )}
               {queueFull && (
                 <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
-                  <span aria-hidden="true">▲</span>
+                  <Icon name="warning" size={16} />
                   <span>Очередь заполнена — подождите</span>
                 </div>
               )}
               {captureFeedback && (
                 <div className={`${styles.statusBadge} ${styles.statusBadgeWarn}`}>
-                  <span aria-hidden="true">▲</span>
+                  <Icon name="warning" size={16} />
                   <span>{captureFeedback}</span>
                 </div>
               )}
@@ -1301,7 +1296,7 @@ export function CameraScreen({
       <nav className={styles.controlsBar} aria-label="Управление камерой">
         <button
           type="button"
-          className={styles.sideButton}
+          className={thumbUrl ? styles.thumbnailButton : styles.sideButton}
           aria-label={
             pipelineState.lastSavedPhoto
               ? 'Открыть последний снимок'
@@ -1322,7 +1317,7 @@ export function CameraScreen({
               className={styles.thumbImage}
             />
           ) : (
-            <span>Галерея</span>
+            <Icon name="gallery" size={25} />
           )}
         </button>
 
@@ -1343,7 +1338,7 @@ export function CameraScreen({
           aria-label="Настройки"
           onClick={() => onNavigate('settings')}
         >
-          <span>Настройки</span>
+          <Icon name="settings" size={26} />
         </button>
       </nav>
 

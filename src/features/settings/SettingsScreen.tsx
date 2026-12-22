@@ -21,6 +21,7 @@ import type {
   StorageEstimateInfo,
   SwUpdateState,
 } from '../../types/geoproof';
+import { Icon } from '../../app/Icon';
 import styles from './SettingsScreen.module.css';
 
 export interface SettingsScreenProps {
@@ -501,7 +502,7 @@ export function SettingsScreen({
 
       {/* 1. Определение адреса */}
       <div className={styles.card}>
-        <h2 className={styles.cardTitle}>Определение адреса</h2>
+        <h2 className={styles.cardTitle}><Icon name="pin" size={19} />Определение адреса</h2>
 
         <label
           htmlFor={addressSwitchId}
@@ -512,7 +513,7 @@ export function SettingsScreen({
             <input
               id={addressSwitchId}
               type="checkbox"
-              className={styles.checkboxInput}
+              data-switch=""
               checked={effectiveAddressChecked}
               disabled={!isGeoapifyReady}
               onChange={(event) => onToggleAddress(event.target.checked)}
@@ -521,9 +522,9 @@ export function SettingsScreen({
         </label>
 
         {!isGeoapifyReady ? (
-          <div className={styles.warningBox} role="status">
-            Ключ Geoapify не задан в сборке — работает полностью локальный режим.
-          </div>
+          <p className={styles.text} role="status">
+            Ключ Geoapify не задан в сборке. Координаты сохраняются локально.
+          </p>
         ) : null}
 
         {addressSaveError ? (
@@ -543,12 +544,12 @@ export function SettingsScreen({
           </div>
         ) : null}
 
-        <p className={styles.text}>
-          По умолчанию определение адреса выключено. При включении браузер отправляет
-          напрямую сервису Geoapify только координаты (широту и долготу); провайдер
-          также видит ваш IP-адрес. Сами фотографии никогда не передаются на сервер.
-          Отключение адреса не отключает локальную фиксацию координат.
-        </p>
+        {isGeoapifyReady && (
+          <p className={styles.text}>
+            При включении Geoapify получает координаты и видит ваш IP-адрес. Фотографии
+            остаются на устройстве. После отключения координаты сохраняются локально.
+          </p>
+        )}
 
         <div className={styles.linksRow}>
           <a
@@ -570,7 +571,7 @@ export function SettingsScreen({
 
       {/* 2. Локальное хранилище и история */}
       <div className={styles.card}>
-        <h2 className={styles.cardTitle}>Локальное хранилище и история</h2>
+        <h2 className={styles.cardTitle}><Icon name="lock" size={19} />Локальное хранилище и история</h2>
 
         {dbUnavailable ? (
           <div className={styles.errorBox} role="alert">
@@ -597,7 +598,7 @@ export function SettingsScreen({
                 : 'Загрузка…'}
           </dd>
 
-          <dt className={styles.statsTerm}>Использовано сайтом (оценка)</dt>
+          <dt className={styles.statsTerm}>Занято сайтом, примерно</dt>
           <dd className={styles.statsValue}>
             {storageEstimate?.supported && storageEstimate.usageBytes !== null
               ? formatBytes(storageEstimate.usageBytes)
@@ -611,7 +612,7 @@ export function SettingsScreen({
               : 'Оценка недоступна'}
           </dd>
 
-          <dt className={styles.statsTerm}>Защита хранилища (persistent)</dt>
+          <dt className={styles.statsTerm}>Защита хранилища</dt>
           <dd className={styles.statsValue}>{persistedStatusLabel}</dd>
         </dl>
 
@@ -647,7 +648,7 @@ export function SettingsScreen({
 
       {/* 3. Выгрузка выбранных снимков */}
       <div className={styles.card}>
-        <h2 className={styles.cardTitle}>Выгрузка выбранных снимков</h2>
+        <h2 className={styles.cardTitle}><Icon name="share" size={19} />Выгрузка выбранных снимков</h2>
 
         {dbUnavailable ? (
           <p className={styles.text}>Локальная база недоступна для пакетной выгрузки.</p>
@@ -764,7 +765,7 @@ export function SettingsScreen({
       {/* 4. Установка приложения (скрывается в standalone) */}
       {!env.isStandalone ? (
         <div className={styles.card}>
-          <h2 className={styles.cardTitle}>Установка приложения</h2>
+          <h2 className={styles.cardTitle}><Icon name="add" size={19} />Установка приложения</h2>
 
           {env.isInAppBrowser ? (
             <div className={styles.warningBox} role="alert">
@@ -824,7 +825,7 @@ export function SettingsScreen({
 
       {/* 5. Автономная работа и версия */}
       <div className={styles.card}>
-        <h2 className={styles.cardTitle}>Автономная работа и версия</h2>
+        <h2 className={styles.cardTitle}><Icon name="info" size={19} />Автономная работа и версия</h2>
 
         <dl className={styles.statsList}>
           <dt className={styles.statsTerm}>Офлайн-оболочка</dt>

@@ -4,34 +4,25 @@
   min-height: 0;
   height: 100%;
   width: 100%;
-  background-color: #0b1017;
+  background-color: var(--gp-bg);
   color: #f8fafc;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-/* ===== Первый экран (онбординг) ===== */
+/* Первый экран */
 .onboardingContainer {
   flex: 1 1 0;
   min-height: 0;
-  height: 100%;
-  width: 100%;
-  background-color: #0b1017;
-  color: #f8fafc;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  padding-top: calc(var(--gp-camera-top-inset, env(safe-area-inset-top, 0px)) + 14px);
-  padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
-  padding-bottom: 16px;
-  padding-left: calc(env(safe-area-inset-left, 0px) + 16px);
-  box-sizing: border-box;
+  overflow-x: hidden;
+  padding: var(--gp-camera-top-inset, 0px) calc(var(--gp-safe-right) + 20px) 20px calc(var(--gp-safe-left) + 20px);
+  background: radial-gradient(ellipse 290px 240px at 50% 0, #0b418160, transparent);
 }
 
 .onboardingInner {
-  max-width: 560px;
+  max-width: 440px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -39,164 +30,159 @@
 }
 
 .onboardingHeader {
-  order: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  isolation: isolate;
+  position: relative;
+  text-align: center;
+  padding: clamp(21px, 3.6dvh, 44px) 0 6px;
 }
 
-.onboardingInner > .primaryButton {
-  order: 1;
-  width: 100%;
+.onboardingHeader::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -20px;
+  /* CSP разрешает только локальные файлы и blob для изображений. */
+  background: url('./terrain.svg?no-inline') center top / cover no-repeat;
+  mask-image: linear-gradient(black 32%, transparent 88%);
 }
 
-.onboardingInner > .warningCard {
-  order: 2;
-}
-
-.onboardingInner > .card {
-  order: 3;
+.logo {
+  display: block;
+  margin: 0 auto 15px;
+  filter: drop-shadow(0 10px 24px #007aff55);
 }
 
 .brandTitle {
+  font-size: 2.25rem;
+  line-height: 1.12;
+  letter-spacing: -.05em;
   margin: 0;
-  font-size: 1.6rem;
-  line-height: 1.2;
-  font-weight: 700;
-  color: #ffffff;
+  font-weight: 750;
 }
 
 .brandSubtitle {
-  margin: 0;
-  font-size: 0.93rem;
-  line-height: 1.4;
-  color: #cbd5e1;
+  margin: 9px 0 0;
+  font-size: 1rem;
+  line-height: 1.38;
+  letter-spacing: -.015em;
+  color: #b6bac6;
+}
+
+.onboardingInner > .primaryButton {
+  min-height: 56px;
+  gap: 9px;
+  background: linear-gradient(#107af0, #0464dc);
+  border-radius: 18px;
+  box-shadow: inset 0 1px #ffffff42, 0 6px 20px #007aff22;
+  margin-bottom: 4px;
 }
 
 .card {
-  background-color: #141c27;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 14px;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cardTitle {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: #ffffff;
-}
-
-.cardText {
-  margin: 0;
-  font-size: 0.92rem;
-  line-height: 1.5;
-  color: #d8e1ec;
-}
-
-.warningCard {
-  background-color: rgba(180, 83, 9, 0.24);
-  border: 1px solid rgba(251, 191, 36, 0.6);
-  border-radius: 14px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.warningTitle {
-  margin: 0;
-  font-size: 0.98rem;
-  font-weight: 700;
-  color: #fde68a;
-}
-
-.warningText {
-  margin: 0;
-  font-size: 0.9rem;
-  line-height: 1.45;
-  color: #fef3c7;
+  padding: 8px 16px 14px;
+  border-radius: var(--gp-radius-lg);
+  background-color: var(--gp-surface);
 }
 
 .infoList {
-  margin: 0;
-  padding-left: 20px;
+  list-style: none;
+  padding: 0;
+  margin: -6px 0 -8px;
+}
+
+.infoList li {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 0.92rem;
-  line-height: 1.45;
-  color: #d8e1ec;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 12px 0;
+}
+
+.infoList li + li {
+  border-top: 1px solid var(--gp-border);
+}
+
+.infoList strong {
+  display: block;
+  font-size: 1rem;
+  color: var(--gp-text);
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
+.iconTile {
+  flex: none;
+  margin-top: 2px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: white;
+  background: linear-gradient(#43b3ff, #086cee);
+}
+
+.infoList li + li .iconTile {
+  background: linear-gradient(#49d5a6, #0c9d77);
 }
 
 .switchRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
   min-height: 48px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .switchRowDisabled {
-  cursor: not-allowed;
-  opacity: 0.78;
+  cursor: default;
+  color: #d3d4db;
 }
 
-.switchLabelText {
-  font-size: 1rem;
-  font-weight: 600;
-  color: #ffffff;
-}
-
-.switchInput {
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  min-height: 24px;
-  accent-color: #3b82f6;
-  cursor: inherit;
-}
-
-.switchHint {
-  margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.45;
-  color: #cbd5e1;
-}
-
-.disabledReason {
-  margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.45;
-  color: #fcd34d;
-}
-
+.infoList li,
+.switchHint,
 .installBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.installStep {
   margin: 0;
-  font-size: 0.9rem;
-  line-height: 1.45;
-  color: #e2e8f0;
+  color: var(--gp-text-muted);
+  font-size: .875rem;
+  line-height: 1.38;
+  letter-spacing: -.005em;
 }
 
-.iosNote {
-  margin: 4px 0 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background-color: rgba(30, 58, 138, 0.32);
-  border: 1px solid rgba(147, 197, 253, 0.4);
-  font-size: 0.87rem;
-  line-height: 1.45;
-  color: #e0f2fe;
+.installGuide summary {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 9px;
+  color: var(--gp-tint);
+  font-size: .925rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: -6px;
+}
+
+.installGuide summary::-webkit-details-marker { display: none; }
+.installGuide svg:last-child { margin-left: auto; }
+.installGuide[open] svg:last-child { transform: rotate(90deg); }
+.installGuide + p { padding-top: 8px; }
+.installBlock p { margin: 12px 0 0; }
+.installBlock strong { color: white; }
+.card > button { width: 100%; margin-top: 14px; }
+
+.warningCard {
+  background: var(--gp-warning-bg);
+  padding: 14px 16px;
+  border-radius: var(--gp-radius);
+}
+.warningTitle { font-size: 1rem; margin: 0; color: #ffcd72; }
+.warningText { margin: 5px 0; font-size: .9rem; color: #ffe4b2; }
+
+@media (max-height: 620px) {
+  .onboardingHeader { padding-block: 12px 0; }
+  .logo { width: 58px; height: 58px; margin-bottom: 8px; }
+  .brandTitle { font-size: 1.75rem; }
+  .brandSubtitle { font-size: .9rem; margin-top: 4px; }
+  .onboardingInner { gap: 10px; }
+  .onboardingInner > .primaryButton { min-height: 48px; }
 }
 
 .primaryButton {
@@ -204,8 +190,8 @@
   min-width: 48px;
   padding: 12px 20px;
   border: none;
-  border-radius: 12px;
-  background-color: #2563eb;
+  border-radius: 16px;
+  background-color: var(--gp-accent);
   color: #ffffff;
   font-size: 1.05rem;
   font-weight: 700;
@@ -217,7 +203,7 @@
 }
 
 .primaryButton:hover:not(:disabled) {
-  background-color: #1d4ed8;
+  background-color: var(--gp-accent-hover);
 }
 
 .primaryButton:disabled {
@@ -230,8 +216,8 @@
   min-width: 48px;
   padding: 10px 16px;
   border: 1px solid rgba(255, 255, 255, 0.32);
-  border-radius: 12px;
-  background-color: rgba(15, 23, 42, 0.88);
+  border-radius: 16px;
+  background-color: var(--gp-surface-elevated);
   color: #ffffff;
   font-size: 0.95rem;
   font-weight: 600;
@@ -243,7 +229,7 @@
 }
 
 .secondaryButton:hover:not(:disabled) {
-  background-color: rgba(30, 41, 59, 0.95);
+  background-color: var(--gp-border);
 }
 
 .secondaryButton:disabled {
@@ -256,7 +242,7 @@
   min-width: 48px;
   padding: 10px 16px;
   border: 1px solid rgba(248, 113, 113, 0.65);
-  border-radius: 12px;
+  border-radius: 16px;
   background-color: rgba(153, 27, 27, 0.88);
   color: #ffffff;
   font-size: 0.95rem;
@@ -337,10 +323,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   max-width: 100%;
   padding: 6px 11px;
   border-radius: 999px;
-  background-color: rgba(10, 14, 20, 0.86);
+  background-color: #111317bd;
   border: 1px solid rgba(255, 255, 255, 0.26);
   color: #ffffff;
   font-size: 0.85rem;
@@ -350,7 +338,11 @@
 }
 
 .statusBadgeOk {
-  border-color: rgba(74, 222, 128, 0.72);
+  border-color: #ffffff30;
+}
+
+.statusBadgeOk svg {
+  color: #64e6ac;
 }
 
 .statusBadgeWarn {
@@ -379,7 +371,7 @@
   min-height: 48px;
   min-width: 48px;
   padding: 8px 14px;
-  border-radius: 12px;
+  border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.36);
   background-color: rgba(10, 14, 20, 0.9);
   color: #ffffff;
@@ -426,7 +418,7 @@
 .cameraStateBox {
   max-width: 420px;
   width: 100%;
-  background-color: #141c27;
+  background-color: var(--gp-surface);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 16px;
   padding: 20px;
@@ -465,7 +457,7 @@
 .controlsBar {
   flex: 0 0 auto;
   z-index: 7;
-  background-color: rgba(11, 16, 23, 0.96);
+  background-color: var(--gp-bg);
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   padding-top: 10px;
   padding-right: calc(env(safe-area-inset-right, 0px) + 20px);
@@ -478,32 +470,31 @@
   gap: 16px;
 }
 
-.sideButton {
-  min-width: 76px;
-  height: 56px;
-  min-height: 48px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background-color: #16202e;
-  color: #ffffff;
-  font-size: 0.78rem;
-  font-weight: 600;
+.sideButton,
+.thumbnailButton {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #ffffff24;
+  background: linear-gradient(#303139, #202127);
+  color: white;
   cursor: pointer;
-  padding: 0 10px;
   overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  white-space: nowrap;
-  flex-shrink: 0;
+  display: grid;
+  place-items: center;
 }
 
-.sideButton:hover:not(:disabled) {
-  background-color: #1e293b;
+.thumbnailButton {
+  border-radius: 15px;
+  border-color: #ffffff70;
 }
 
 .thumbImage {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -517,8 +508,8 @@
   min-height: 80px;
   border-radius: 50%;
   border: 4px solid #ffffff;
-  background-color: rgba(255, 255, 255, 0.18);
-  padding: 6px;
+  background-color: #070709;
+  padding: 4px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -566,10 +557,10 @@
   max-width: 440px;
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
-  background-color: #141c27;
+  background-color: var(--gp-surface);
   border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 16px;
-  padding: 18px;
+  border-radius: 26px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -633,11 +624,6 @@
     gap: 8px;
   }
 
-  .sideButton {
-    min-width: 64px;
-    padding: 0 8px;
-  }
-
   .shutterButton {
     width: 72px;
     height: 72px;
@@ -679,9 +665,9 @@
     min-height: 72px;
   }
 
-  .sideButton {
+  .sideButton,
+  .thumbnailButton {
+    width: 48px;
     height: 48px;
-    min-height: 48px;
-    min-width: 68px;
   }
 }

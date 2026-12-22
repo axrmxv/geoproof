@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 262" fill="none">
+  <defs>
+    <path id="a" d="M-50 237C16 228 15 152 85 149S180 116 156 85C115 32 239 4 200-42"/>
+    <path id="b" d="M285 277C328 207 289 161 355 122C398 98 344 54 431 49Q517 43 528-35"/>
+    <g id="west">
+      <use href="#a"/><use href="#a" x="-10" y="-6"/><use href="#a" x="-20" y="-12"/>
+      <use href="#a" x="-30" y="-18"/><use href="#a" x="-40" y="-24"/><use href="#a" x="-50" y="-30"/>
+    </g>
+    <g id="east">
+      <use href="#b"/><use href="#b" x="9" y="6"/><use href="#b" x="18" y="12"/>
+      <use href="#b" x="27" y="18"/><use href="#b" x="36" y="24"/><use href="#b" x="45" y="30"/>
+    </g>
+  </defs>
+  <g stroke="#409dff" stroke-width=".8">
+    <use href="#west" x="60" y="36" opacity=".14"/>
+    <use href="#west" opacity=".34"/>
+    <use href="#west" x="-60" y="-36" opacity=".22"/>
+    <use href="#west" x="-120" y="-72" opacity=".14"/>
+    <use href="#east" x="-54" y="-36" opacity=".16"/>
+    <use href="#east" opacity=".34"/>
+    <use href="#east" x="54" y="36" opacity=".25"/>
+    <use href="#east" x="108" y="72" opacity=".16"/>
+  </g>
+</svg>

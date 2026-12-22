@@ -7,6 +7,7 @@ import {
   useState,
   type TouchEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { formatCoordinates } from '../../capture/position';
 import { formatLocalDateHeader } from '../../capture/time';
 import { ATTRIBUTION, CAPTURE_CONFIG } from '../../config/constants';
@@ -25,6 +26,7 @@ import type {
   PhotoPageCursor,
   PreparedExport,
 } from '../../types/geoproof';
+import { Icon } from '../../app/Icon';
 import styles from './GalleryScreen.module.css';
 
 export interface GalleryScreenProps {
@@ -1014,17 +1016,17 @@ export function GalleryScreen({
 
       {!isLoading && !dbUnavailable && photos.length === 0 ? (
         <div className={styles.emptyState}>
+          <span className={styles.emptyIcon}><Icon name="gallery" size={46} /></span>
           <h2 className={styles.emptyTitle}>Сохранённых снимков пока нет</h2>
           <p className={styles.emptyText}>
-            Сделайте фото на экране камеры — готовый JPEG со штампом времени и координат
-            сохранится здесь на вашем устройстве.
+            Фотографии с отметкой времени и координатами появятся здесь после съёмки.
           </p>
           <button
             type="button"
             className={styles.primaryBtn}
             onClick={onNavigateToCamera}
           >
-            Открыть камеру
+            <Icon name="camera" size={21} /> Открыть камеру
           </button>
         </div>
       ) : null}
@@ -1101,7 +1103,8 @@ export function GalleryScreen({
         </div>
       ) : null}
 
-      {activePhoto ? (
+      {/* Полноэкранный просмотр вне прокручиваемых слоёв Safari и под модальным экспортом iOS. */}
+      {activePhoto ? createPortal(
         <div
           className={styles.viewerBackdrop}
           role="dialog"
@@ -1163,24 +1166,26 @@ export function GalleryScreen({
             </div>
 
             <div className={styles.viewerSidebar}>
-              <div className={styles.viewerNavRow}>
-                <button
-                  type="button"
-                  className={styles.secondaryBtn}
-                  disabled={!canGoPrev}
-                  onClick={goPrev}
-                >
-                  Предыдущий
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryBtn}
-                  disabled={!canGoNext}
-                  onClick={goNext}
-                >
-                  Следующий
-                </button>
-              </div>
+              {canGoPrev || canGoNext ? (
+                <div className={styles.viewerNavRow}>
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={!canGoPrev}
+                    onClick={goPrev}
+                  >
+                    Предыдущий
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={!canGoNext}
+                    onClick={goNext}
+                  >
+                    Следующий
+                  </button>
+                </div>
+              ) : null}
 
               <div className={styles.viewerDetails}>
                 <div className={styles.viewerMetaScroll}>
@@ -1251,7 +1256,7 @@ export function GalleryScreen({
                     disabled={!viewerPrepared}
                     onClick={handleViewerShare}
                   >
-                    Поделиться / Сохранить
+                    <Icon name="share" size={19} /> Поделиться / Сохранить
                   </button>
                   <button
                     type="button"
@@ -1259,14 +1264,14 @@ export function GalleryScreen({
                     disabled={!viewerBlob}
                     onClick={handleViewerDownload}
                   >
-                    Скачать
+                    <Icon name="download" size={18} /> Скачать
                   </button>
                   <button
                     type="button"
                     className={styles.dangerBtn}
                     onClick={(event) => handleOpenDeleteDialog(event.currentTarget)}
                   >
-                    Удалить
+                    <Icon name="trash" size={18} /> Удалить
                   </button>
                 </div>
               </div>
@@ -1314,7 +1319,8 @@ export function GalleryScreen({
               </div>
             </div>
           ) : null}
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </section>
   );

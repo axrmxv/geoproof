@@ -109,6 +109,12 @@ npm run test:e2e -- --project=chromium e2e/update-and-container.spec.ts
 
 > `http://localhost` и `http://127.0.0.1` считаются безопасным контекстом для локальной отладки в браузере на компьютере. Для испытаний на реальных Android и iPhone требуется доверенный HTTPS-домен.
 
+## Интерфейс и иконки
+
+Предпросмотр локальной сборки в Chromium с синтетическим видеопотоком и тестовыми координатами — [первый запуск](docs/screenshots/ios-design-welcome.png), [камера](docs/screenshots/ios-design-camera.png), [просмотр фотографии](docs/screenshots/ios-design-viewer.png) и [настройки](docs/screenshots/ios-design-settings.png).
+
+Исходник знака — [public/favicon.svg](public/favicon.svg). После изменения SVG запустите `node scripts/generate-icons.mjs` из корня проекта с установленными зависимостями и Chromium для Playwright. Скрипт создаёт PNG размером 192 и 512 px, а также отдельные варианты для iPhone и адаптивной маски Android в [public/icons](public/icons). В сборку входят готовые файлы.
+
 ## Опциональное определение адреса (Geoapify Free)
 
 По умолчанию определение адреса **выключено** на уровне интерфейса и хранится локально. Отключение адреса не отключает локальные координаты.

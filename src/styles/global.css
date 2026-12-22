@@ -1,32 +1,34 @@
 :root {
-  --gp-bg: #0b1017;
-  --gp-surface: #131d2b;
-  --gp-surface-elevated: #1b283b;
-  --gp-border: #26364d;
-  --gp-border-strong: #3a506e;
-  --gp-accent: #22c55e;
-  --gp-accent-hover: #16a34a;
-  --gp-accent-text: #041b0c;
-  --gp-text: #f8fafc;
-  --gp-text-muted: #94a3b8;
-  --gp-danger: #ef4444;
+  --gp-bg: #090a0e;
+  --gp-surface: #191a20;
+  --gp-surface-elevated: #272930;
+  --gp-border: #303139;
+  --gp-border-strong: #454852;
+  --gp-accent: #0768df;
+  --gp-accent-hover: #0960cc;
+  --gp-accent-text: #ffffff;
+  --gp-text: #fafaff;
+  --gp-text-muted: #b1b3bf;
+  --gp-danger: #ff646b;
   --gp-danger-bg: rgba(239, 68, 68, 0.16);
   --gp-warning: #f59e0b;
   --gp-warning-bg: rgba(245, 158, 11, 0.16);
-  --gp-accent-bg: rgba(34, 197, 94, 0.16);
+  --gp-accent-bg: rgba(43, 149, 255, 0.18);
   --gp-overlay: rgba(6, 10, 16, 0.88);
   --gp-focus: #38bdf8;
-  --gp-radius-sm: 8px;
-  --gp-radius: 12px;
-  --gp-radius-lg: 16px;
+  --gp-radius-sm: 12px;
+  --gp-radius: 15px;
+  --gp-radius-lg: 22px;
   --gp-safe-top: env(safe-area-inset-top, 0px);
   --gp-safe-right: env(safe-area-inset-right, 0px);
   --gp-safe-bottom: env(safe-area-inset-bottom, 0px);
   --gp-safe-left: env(safe-area-inset-left, 0px);
-  --gp-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --gp-font-sans: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
   --gp-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+  --gp-tint: #61b0ff;
   color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
 }
 
 *,
@@ -91,6 +93,7 @@ button,
   min-height: 48px;
   cursor: pointer;
   touch-action: manipulation;
+  transition: background-color 140ms, opacity 140ms, transform 140ms;
 }
 
 button:disabled,
@@ -100,7 +103,7 @@ button:disabled,
 }
 
 a {
-  color: #7dd3fc;
+  color: var(--gp-tint);
   text-underline-offset: 3px;
 }
 
@@ -123,4 +126,60 @@ a:hover {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+button:active:not(:disabled) {
+  opacity: .76;
+  transform: scale(.975);
+}
+
+button > svg {
+  flex-shrink: 0;
+  vertical-align: middle;
+  pointer-events: none;
+}
+
+/* Чекбокс сохраняет нативное управление и область касания высотой 48 px. */
+input[data-switch] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  display: grid;
+  align-items: center;
+  width: 52px;
+  height: 48px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: inherit;
+}
+
+input[data-switch]::before,
+input[data-switch]::after {
+  content: "";
+  grid-area: 1 / 1;
+  border-radius: 999px;
+  transition: transform 180ms ease, background-color 180ms;
+}
+
+input[data-switch]::before {
+  width: 52px;
+  height: 31px;
+  background: #454650;
+}
+
+input[data-switch]::after {
+  width: 27px;
+  height: 27px;
+  margin-left: 2px;
+  background: #fff;
+  box-shadow: 0 2px 6px #0004;
+}
+
+input[data-switch]:checked::before { background: #30c965; }
+input[data-switch]:checked::after { transform: translateX(21px); }
+input[data-switch]:disabled { opacity: .55; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
 }
