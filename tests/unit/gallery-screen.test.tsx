@@ -215,7 +215,7 @@ describe('GalleryScreen', () => {
     expect(spies.getImageBlob).not.toHaveBeenCalled();
   });
 
-  it('открывает полноэкранный просмотр и показывает ссылки OSM/Geoapify только при addressStatus === resolved', async () => {
+  it('скрывает сведения до запроса и показывает источник конкретного адреса, в том числе у старых снимков', async () => {
     const user = userEvent.setup();
     const resolvedPhoto = createPhoto({
       id: 'p-resolved',
@@ -244,6 +244,13 @@ describe('GalleryScreen', () => {
       resolvedPhoto,
       noCoordsPhoto,
       unavailablePhoto,
+      createPhoto({
+        id: 'dadata',
+        date: new Date(2026, 11, 21, 9),
+        addressStatus: 'resolved',
+        address: { displayText: 'Казань', datasourceName: 'DaData', attributionText: 'DaData' },
+      }),
+      { ...noCoordsPhoto, id: 'private', omitLocation: true },
     ]);
 
     render(
@@ -269,6 +276,9 @@ describe('GalleryScreen', () => {
     await waitFor(() => {
       expect(spies.getImageBlob).toHaveBeenCalledWith('p-resolved');
     });
+    expect(within(dialog).queryByText('Координаты')).toBeNull();
+    expect(within(dialog).queryByRole('link')).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Информация' }));
 
     expect(
       within(dialog).getByText(/Москва, ул\. Строителей, 12/),
@@ -303,6 +313,50 @@ describe('GalleryScreen', () => {
     expect(
       within(dialog).queryByRole('link', { name: ATTRIBUTION.OSM_TEXT }),
     ).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Следующий' }));
+    expect(within(dialog).getByRole('link')).toHaveAccessibleName('DaData');
+    expect(within(dialog).getByRole('link')).toHaveAttribute('href', 'https://dadata.ru/product/geolocate/');
+    await user.click(within(dialog).getByRole('button', { name: 'Следующий' }));
+    expect(within(dialog).queryByText('Координаты')).toBeNull();
+    expect(within(dialog).queryByText('Адрес')).toBeNull();
+    expect(within(dialog).queryByText('Геопозиция недоступна')).toBeNull();
+    expect(within(dialog).getByText('Время съёмки')).toBeVisible();
+    expect(within(dialog).queryByRole('link')).toBeNull();
+  });
+
+  it('даёт управлять масштабом с клавиатуры и ползунком и сбрасывает его для следующего снимка', async () => {
+    const user = userEvent.setup();
+    const photos = [13, 12].map((hour) =>
+      createPhoto({ id: String(hour), date: new Date(2026, 11, 21, hour) }),
+    );
+    const { db } = createMockDb(photos);
+    render(
+      <GalleryScreen
+        db={db}
+        env={createEnv()}
+        dbUnavailable={false}
+        initialSelectedPhotoId={null}
+        galleryRevision={0}
+        onClearInitialPhoto={vi.fn()}
+        onPhotoDeleted={vi.fn(async () => undefined)}
+        onOpenManualIosSave={vi.fn()}
+        onNavigateToCamera={vi.fn()}
+      />,
+    );
+    await user.click(await screen.findByRole('button', { name: new RegExp(photos[0].fileName) }));
+    const viewer = within(await screen.findByRole('dialog'));
+    expect(viewer.queryByRole('button', { name: /[123]×/ })).toBeNull();
+    await viewer.findByRole('img');
+    await user.keyboard('+');
+    expect(viewer.getByRole('img').style.transform).toContain('scale(1.5)');
+    await user.click(viewer.getByRole('button', { name: 'Информация' }));
+    const range = viewer.getByRole('slider');
+    fireEvent.change(range, { target: { value: '5' } });
+    expect(viewer.getByRole('img').style.transform).toContain('scale(5)');
+    await user.click(viewer.getByRole('button', { name: 'Следующий' }));
+    expect((await viewer.findByRole('img')).style.transform).toContain('scale(1)');
+    expect(range).toHaveValue('1');
   });
 
   it('не считает отмену navigator.share (AbortError) ошибкой и не удаляет локальный снимок', async () => {
@@ -426,7 +480,7 @@ describe('GalleryScreen', () => {
     expect(onPhotoDeleted).toHaveBeenCalledWith('p-del');
   });
 
-  it('блокирует подготовку пакета и показывает предупреждение при выборе более 10 фото', async () => {
+  it('делит выбор на части и готовит только текущие снимки', async () => {
     const user = userEvent.setup();
     const elevenPhotos = Array.from({ length: 11 }, (_, idx) =>
       createPhoto({
@@ -453,22 +507,43 @@ describe('GalleryScreen', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
 
-    for (const photo of elevenPhotos) {
-      const btn = screen.getByRole('button', {
-        name: new RegExp(`Выбрать снимок ${photo.fileName}`),
-      });
-      await user.click(btn);
-    }
+    await user.click(screen.getByRole('button', { name: 'Все' }));
+    expect(screen.getByText('Часть 1 из 2 · 10 фото')).toBeInTheDocument();
+    await waitFor(() => expect(spies.getImageBlob).toHaveBeenCalledTimes(10));
+    expect(spies.getImageBlob).not.toHaveBeenCalledWith('p-10');
+    await user.click(screen.getByRole('button', { name: 'Следующая часть' }));
+    expect(screen.getByText('Часть 2 из 2 · 1 фото')).toBeInTheDocument();
+    await waitFor(() => expect(spies.getImageBlob).toHaveBeenCalledWith('p-10'));
+  });
 
-    expect(
-      screen.getByText(/максимум 10 файлов в одном пакете/i),
-    ).toBeInTheDocument();
-
-    const prepareBtn = screen.getByRole('button', {
-      name: 'Подготовить пакет (11)',
-    });
-    expect(prepareBtn).toBeDisabled();
-    expect(spies.getImageBlob).not.toHaveBeenCalled();
+  it('включает в выбор дня невидимую страницу и подтверждает удаление всей группы', async () => {
+    const user = userEvent.setup();
+    const day = [1, 2].map((n) => createPhoto({ id: String(n), date: new Date(2026, 11, 22, n) }));
+    const previous = createPhoto({ id: 'old', date: new Date(2026, 11, 21, 20) });
+    const { db } = createMockDb([day[0]]);
+    db.getPhotosPage = vi.fn(async () => ({
+      items: [day[0]], nextCursor: { id: '1', capturedAtEpochMs: day[0].capturedAtEpochMs }, hasMore: true,
+    }));
+    db.getAllPhotoMetadata = vi.fn(async () => [...day, previous]);
+    db.deletePhotos = vi.fn(async () => undefined);
+    const onPhotosDeleted = vi.fn(async () => undefined);
+    render(<GalleryScreen db={db} env={createEnv()} dbUnavailable={false}
+      initialSelectedPhotoId={null} galleryRevision={0} onClearInitialPhoto={vi.fn()}
+      onPhotoDeleted={vi.fn()} onPhotosDeleted={onPhotosDeleted}
+      onOpenManualIosSave={vi.fn()} onNavigateToCamera={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Выбрать' }));
+    await user.click(screen.getByRole('button', { name: 'Все' }));
+    expect(screen.getByText('Выбрано: 3')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Снять все' }));
+    await user.click(screen.getByRole('button', { name: /Выбрать за 22 декабря/ }));
+    await user.click(screen.getByRole('button', { name: 'Удалить (2)' }));
+    expect(db.deletePhotos).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Отмена' }));
+    expect(db.deletePhotos).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Удалить (2)' }));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить удаление' }));
+    expect(db.deletePhotos).toHaveBeenCalledWith(['1', '2']);
+    expect(onPhotosDeleted).toHaveBeenCalledWith(['1', '2']);
   });
 
   describe('Регрессия дефекта 2: гонки подготовки пакета экспорта', () => {
@@ -533,9 +608,6 @@ describe('GalleryScreen', () => {
         screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
       );
 
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
-      );
       await waitFor(() => {
         expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
       });
@@ -553,18 +625,12 @@ describe('GalleryScreen', () => {
         await Promise.resolve();
       });
 
-      expect(
-        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
-      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Поделиться' })).toBeDisabled();
       expect(shareMock).not.toHaveBeenCalled();
 
       // Готовим пакет для оставшегося p2.
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
-      );
-      const shareBtn = await screen.findByRole('button', {
-        name: 'Поделиться / Сохранить',
-      });
+      const shareBtn = screen.getByRole('button', { name: 'Поделиться' });
+      await waitFor(() => expect(shareBtn).toBeEnabled());
 
       fireEvent.click(shareBtn);
       expect(shareMock).toHaveBeenCalledTimes(1);
@@ -633,9 +699,6 @@ describe('GalleryScreen', () => {
         screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
       );
 
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
-      );
       await waitFor(() => {
         expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
       });
@@ -656,9 +719,7 @@ describe('GalleryScreen', () => {
         await Promise.resolve();
       });
 
-      expect(
-        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
-      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Поделиться' })).toBeDisabled();
     });
 
     it('не показывает кнопку отправки при снятии всего выбора в процессе подготовки', async () => {
@@ -701,9 +762,6 @@ describe('GalleryScreen', () => {
       await user.click(
         screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p1.fileName}`) }),
       );
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
-      );
       await waitFor(() => {
         expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
       });
@@ -720,7 +778,7 @@ describe('GalleryScreen', () => {
       });
 
       expect(
-        screen.queryByRole('button', { name: 'Поделиться / Сохранить' }),
+        screen.queryByRole('button', { name: 'Поделиться' }),
       ).not.toBeInTheDocument();
     });
 
@@ -780,9 +838,6 @@ describe('GalleryScreen', () => {
       );
 
       // Подготовка 1 для [p1, p2]
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
-      );
       await waitFor(() => {
         expect(spies.getImageBlob).toHaveBeenCalledWith('p-1');
       });
@@ -792,9 +847,6 @@ describe('GalleryScreen', () => {
         screen.getByRole('button', {
           name: new RegExp(`Снять выбор снимок ${p1.fileName}`),
         }),
-      );
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (1)' }),
       );
       await waitFor(() => {
         expect(spies.getImageBlob).toHaveBeenCalledWith('p-2');
@@ -806,9 +858,8 @@ describe('GalleryScreen', () => {
         await Promise.resolve();
       });
 
-      const shareBtn = await screen.findByRole('button', {
-        name: 'Поделиться / Сохранить',
-      });
+      const shareBtn = screen.getByRole('button', { name: 'Поделиться' });
+      await waitFor(() => expect(shareBtn).toBeEnabled());
 
       // Позднее завершение подготовки 1 не должно перезаписать активный пакет.
       await act(async () => {
@@ -870,14 +921,13 @@ describe('GalleryScreen', () => {
       await user.click(
         screen.getByRole('button', { name: new RegExp(`Выбрать снимок ${p2.fileName}`) }),
       );
-      await user.click(
-        screen.getByRole('button', { name: 'Подготовить пакет (2)' }),
-      );
 
-      expect(
-        await screen.findByText('Поштучное сохранение выбранных файлов:'),
-      ).toBeInTheDocument();
-      expect(screen.getAllByRole('button', { name: 'Сохранить' })).toHaveLength(2);
+      const share = screen.getByRole('button', { name: 'Поделиться' });
+      await waitFor(() => expect(share).toBeEnabled());
+      await user.click(share);
+      expect(screen.getByText('Сохранить по одному')).toBeInTheDocument();
+      expect(within(screen.getByRole('dialog')).getAllByRole('button', { name: /GeoProof_/ })).toHaveLength(2);
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Отмена' }));
 
       // Изменение выбора немедленно очищает устаревший список.
       await user.click(
@@ -886,11 +936,9 @@ describe('GalleryScreen', () => {
         }),
       );
       expect(
-        screen.queryByText('Поштучное сохранение выбранных файлов:'),
+        screen.queryByText('Сохранить по одному'),
       ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole('button', { name: 'Сохранить' }),
-      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
     });
   });
 });

@@ -1,6 +1,6 @@
 # Конфигурация Nginx для статического PWA-сайта GeoProof MVP v3.
 # Стандартные MIME-типы (включая JS, CSS, PNG, SVG) наследуются из /etc/nginx/mime.types.
-# Файл /etc/nginx/conf.d/security-headers.inc генерируется на этапе сборки образа.
+limit_req_zone $binary_remote_addr zone=addresses:1m rate=2r/s;
 
 server {
     listen 80;
@@ -29,6 +29,49 @@ server {
     # Базовые заголовки безопасности на уровне server (на случай ответов вне location).
     # В каждом location с add_header файл подключается повторно из-за правил наследования Nginx.
     include /etc/nginx/conf.d/security-headers.inc;
+
+    include /tmp/geocoder.inc;
+
+    location = /geocoder/status {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        return 200 '{"enabled":$geocoder_enabled}';
+    }
+
+    location = /geocoder/address {
+        access_log off;
+        error_log /dev/null;
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-store" always;
+        if ($geocoder_enabled = false) { return 503; }
+        if ($request_method != POST) { return 405; }
+        if ($args != "") { return 400; }
+        if ($http_sec_fetch_site != same-origin) { return 403; }
+        if ($http_x_geo_lat !~ "^-?([1-8]?[0-9][.][0-9]{7}|90[.]0{7})$") { return 400; }
+        if ($http_x_geo_lon !~ "^-?([1-9]?[0-9][.][0-9]{7}|1[0-7][0-9][.][0-9]{7}|180[.]0{7})$") { return 400; }
+        limit_req zone=addresses burst=5 nodelay;
+        limit_req_status 429;
+        client_max_body_size 128;
+        proxy_pass_request_headers off;
+        proxy_set_header Authorization "Token $geocoder_token";
+        proxy_set_header Content-Type application/json;
+        proxy_set_header Accept application/json;
+        proxy_set_body '{"lat":$http_x_geo_lat,"lon":$http_x_geo_lon,"count":1,"radius_meters":50}';
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_next_upstream off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 2s;
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Cache-Control;
+        resolver 127.0.0.11 valid=300s;
+        resolver_timeout 2s;
+        set $geocoder_host suggestions.dadata.ru;
+        proxy_pass https://$geocoder_host/suggestions/api/4_1/rs/geolocate/address;
+    }
 
     # Перепроверка точки входа, манифеста и сервис-воркера при каждом обращении.
     location = /index.html {

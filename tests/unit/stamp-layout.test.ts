@@ -42,7 +42,17 @@ const sampleAddress: AddressInfo = {
 describe('stamp-layout module', () => {
   const measureText = createDeterministicMeasureText();
 
-  describe('матрица 4 состояний штампа', () => {
+  describe('состояния штампа', () => {
+    it('при намеренном отказе от геоданных рисует только время и подпись даже при наличии позиции', () => {
+      const timestamp = createSampleTimestamp();
+      const layout = computeStampLayout(1080, 1920, {
+        timestamp, position: samplePosition, addressStatus: 'resolved',
+        address: sampleAddress, omitLocation: true,
+      }, measureText);
+      expect(layout.lines.map(line => line.text)).toEqual([timestamp.formattedStampTime, APP_NAME]);
+      expect(layout.boxY).toBe(0);
+    });
+
     it('состояние 1: position === null пропускает адрес и атрибуцию при любом addressStatus', () => {
       const timestamp = createSampleTimestamp();
       const statuses = ['no-coords', 'disabled', 'unavailable', 'resolved'] as const;
@@ -158,10 +168,11 @@ describe('stamp-layout module', () => {
     };
 
     it.each(resolutions)(
-      'выдерживает boxHeight <= 28% высоты кадра на разрешении %dx%d при всех 4 состояниях',
+      'размещает штамп в верхних 28% кадра на разрешении %dx%d во всех режимах',
       (width, height) => {
         const timestamp = createSampleTimestamp();
         const inputs: StampInput[] = [
+          { timestamp, position: null, addressStatus: 'no-coords', address: null, omitLocation: true },
           { timestamp, position: null, addressStatus: 'no-coords', address: null },
           { timestamp, position: samplePosition, addressStatus: 'disabled', address: null },
           { timestamp, position: samplePosition, addressStatus: 'unavailable', address: null },
@@ -173,14 +184,14 @@ describe('stamp-layout module', () => {
         for (const input of inputs) {
           const layout = computeStampLayout(width, height, input, measureText);
           expect(layout.boxHeight).toBeLessThanOrEqual(maxAllowedHeight);
-          expect(layout.boxY + layout.boxHeight).toBe(height);
+          expect(layout.boxY).toBe(0);
           expect(layout.lines.filter((line) => line.kind === 'address').length).toBeLessThanOrEqual(
             2,
           );
           for (const line of layout.lines) {
             expect(measureText(line.text, line.font)).toBeLessThanOrEqual(width - 2 * layout.paddingX);
             expect(line.y).toBeGreaterThanOrEqual(layout.boxY);
-            expect(line.y + line.lineHeight).toBeLessThanOrEqual(height);
+            expect(line.y + line.lineHeight).toBeLessThanOrEqual(layout.boxHeight);
           }
         }
       },

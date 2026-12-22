@@ -514,14 +514,18 @@ export class GeoProofDB {
   }
 
   async deletePhoto(id: string): Promise<void> {
+    return this.deletePhotos([id]);
+  }
+
+  async deletePhotos(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return;
     const db = await this.requireDb();
     const tx = db.transaction(['photos', 'images', 'thumbnails'], 'readwrite');
-    await Promise.all([
+    await Promise.all([tx.done, ...ids.flatMap((id) => [
       tx.objectStore('photos').delete(id),
       tx.objectStore('images').delete(id),
       tx.objectStore('thumbnails').delete(id),
-    ]);
-    await tx.done;
+    ])]);
   }
 
   async getHistoryStats(): Promise<HistoryStats> {

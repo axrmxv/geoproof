@@ -101,7 +101,7 @@ export async function decodeBlobToDrawable(blob: Blob): Promise<DecodedDrawable>
 }
 
 /**
- * Наносит полупрозрачную тёмную подложку, тонкую верхнюю границу и текст штампа
+ * Наносит полупрозрачную тёмную подложку, тонкую нижнюю границу и текст штампа
  * поверх изображения на 2D-контексте холста.
  */
 export function drawStampOnContext(
@@ -121,10 +121,10 @@ export function drawStampOnContext(
     ctx.fillStyle = 'rgba(10, 14, 20, 0.94)';
     ctx.fillRect(layout.boxX, layout.boxY, layout.boxWidth, layout.boxHeight);
 
-    // Тонкая верхняя граница подложки
+    // Тонкая нижняя граница подложки
     ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
     const borderHeight = Math.max(1, Math.round(height * 0.001));
-    ctx.fillRect(layout.boxX, layout.boxY, layout.boxWidth, borderHeight);
+    ctx.fillRect(layout.boxX, layout.boxY + layout.boxHeight - borderHeight, layout.boxWidth, borderHeight);
 
     // Читаемый текст штампа
     ctx.textAlign = 'left';

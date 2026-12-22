@@ -149,7 +149,7 @@ describe('SettingsScreen', () => {
         env={createEnv()}
         dbUnavailable={false}
         addressEnabled={false}
-        isGeoapifyReady={true}
+        isDaDataReady={true}
         swState={createSwState()}
         galleryRevision={0}
         onToggleAddress={onToggleAddress}
@@ -169,7 +169,7 @@ describe('SettingsScreen', () => {
     expect(onToggleAddress).toHaveBeenCalledWith(true);
   });
 
-  it('отключает переключатель адреса и показывает причину, если ключ Geoapify не задан', async () => {
+  it('отключает переключатель адреса и показывает причину, если DaData недоступен', async () => {
     const { db } = createMockDb();
 
     render(
@@ -178,7 +178,7 @@ describe('SettingsScreen', () => {
         env={createEnv()}
         dbUnavailable={false}
         addressEnabled={false}
-        isGeoapifyReady={false}
+        isDaDataReady={false}
         swState={createSwState()}
         galleryRevision={0}
         onToggleAddress={vi.fn()}
@@ -194,7 +194,7 @@ describe('SettingsScreen', () => {
     expect(toggle).toBeDisabled();
     expect(toggle).not.toBeChecked();
     expect(
-      screen.getByText(/Ключ Geoapify не задан в сборке/i),
+      screen.getByText('Сервис DaData недоступен. Координаты и точность работают без него.'),
     ).toBeInTheDocument();
   });
 
@@ -256,7 +256,7 @@ describe('SettingsScreen', () => {
         env={createEnv()}
         dbUnavailable={false}
         addressEnabled={false}
-        isGeoapifyReady={true}
+        isDaDataReady={true}
         swState={createSwState()}
         galleryRevision={0}
         onToggleAddress={vi.fn()}
@@ -291,7 +291,7 @@ describe('SettingsScreen', () => {
         env={createEnv({ isStandalone: true })}
         dbUnavailable={false}
         addressEnabled={false}
-        isGeoapifyReady={true}
+        isDaDataReady={true}
         swState={createSwState({ canPromptInstall: true })}
         galleryRevision={0}
         onToggleAddress={vi.fn()}
@@ -323,7 +323,7 @@ describe('SettingsScreen', () => {
         })}
         dbUnavailable={false}
         addressEnabled={false}
-        isGeoapifyReady={true}
+        isDaDataReady={true}
         swState={createSwState()}
         galleryRevision={0}
         onToggleAddress={vi.fn()}
@@ -383,7 +383,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           onToggleAddress={vi.fn()}
@@ -472,7 +472,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           onToggleAddress={vi.fn()}
@@ -537,7 +537,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           onToggleAddress={vi.fn()}
@@ -604,7 +604,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           onToggleAddress={vi.fn()}
@@ -687,7 +687,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           onToggleAddress={vi.fn()}
@@ -736,7 +736,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState()}
           galleryRevision={0}
           addressSaveError="Не удалось сохранить отключение адреса в базе данных."
@@ -769,7 +769,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: true,
             offlineStatus: 'ready',
@@ -795,7 +795,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'pending',
@@ -818,7 +818,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'error',
@@ -846,7 +846,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'unsupported',
@@ -869,7 +869,7 @@ describe('SettingsScreen', () => {
           env={createEnv()}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: true,
             offlineStatus: 'ready',
@@ -907,7 +907,7 @@ describe('SettingsScreen', () => {
           env={createEnv({ isOnline: true })}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'incomplete',
@@ -950,7 +950,7 @@ describe('SettingsScreen', () => {
           env={createEnv({ isOnline: false })}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'incomplete',
@@ -979,7 +979,7 @@ describe('SettingsScreen', () => {
           env={createEnv({ isOnline: true })}
           dbUnavailable={false}
           addressEnabled={false}
-          isGeoapifyReady={true}
+          isDaDataReady={true}
           swState={createSwState({
             offlineReady: false,
             offlineStatus: 'incomplete',

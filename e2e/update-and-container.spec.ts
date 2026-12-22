@@ -192,10 +192,10 @@ test.describe('Сценарий 3: обновление сборки A → B н�
     }
 
     const server = await startSwitchableStaticServer(distA);
-    const geoapifyRequests: string[] = [];
+    const geocoderRequests: string[] = [];
     context.on('request', (req) => {
-      if (req.url().includes('api.geoapify.com')) {
-        geoapifyRequests.push(req.url());
+      if (req.url().includes('/geocoder/address')) {
+        geocoderRequests.push(req.url());
       }
     });
 
@@ -362,7 +362,7 @@ test.describe('Сценарий 3: обновление сборки A → B н�
       expect(recoveredJpeg.magicHex.startsWith('ffd8')).toBe(true);
       expect(recoveredJpeg.stampBandDarkRatio).toBeGreaterThan(0.35);
       expect(recoveredJpeg.stampBandBrightPixelCount).toBeGreaterThan(40);
-      expect(geoapifyRequests).toEqual([]);
+      expect(geocoderRequests).toEqual([]);
 
       // 9. Холодный запуск офлайн на сборке B и проверка просмотра старого JPEG
       await context.setOffline(true);
@@ -408,7 +408,6 @@ test.describe('Сценарий 4: проверка контейнерной с�
     );
 
     const baseUrl = containerUrl as string;
-    const expectGeoapify = process.env.E2E_EXPECT_GEOAPIFY;
 
     const assertSecurityHeaders = (headers: Record<string, string>) => {
       expect(headers['x-content-type-options']).toBe('nosniff');
@@ -433,13 +432,19 @@ test.describe('Сценарий 4: проверка контейнерной с�
       expect(csp).toContain("base-uri 'self'");
       expect(csp).toContain("form-action 'none'");
 
-      if (expectGeoapify === '1') {
-        expect(csp).toContain("connect-src 'self' https://api.geoapify.com");
-      } else if (expectGeoapify === '0') {
-        expect(csp).toContain("connect-src 'self';");
-        expect(csp).not.toContain('api.geoapify.com');
-      }
+      expect(csp).toContain("connect-src 'self';");
+      expect(csp).not.toContain('suggestions.dadata.ru');
     };
+    const mode = process.env.E2E_EXPECT_DADATA;
+    if (mode === '0' || mode === '1') {
+      const status = await request.get(`${baseUrl}/geocoder/status`);
+      expect(await status.json()).toEqual({ enabled: mode === '1' });
+      expect(status.headers()['cache-control']).toContain('no-store');
+      const invalid = await request.post(`${baseUrl}/geocoder/address`, {
+        headers: { 'Sec-Fetch-Site': 'same-origin', 'X-Geo-Lat': '91.0000000', 'X-Geo-Lon': '0.0000000' },
+      });
+      expect(invalid.status()).toBe(mode === '1' ? 400 : 503);
+    }
 
     // 1. Главная страница
     const rootRes = await request.get(`${baseUrl}/`);

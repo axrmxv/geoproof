@@ -25,8 +25,8 @@ export const CAPTURE_CONFIG = {
   STAMP_MAX_HEIGHT_RATIO: 0.28,
   /** Максимум принятых кадров в очереди, включая обрабатываемый */
   MAX_QUEUE_SIZE: 3,
-  /** Таймаут обратного геокодирования Geoapify, включая чтение тела ответа (мс) */
-  GEOAPIFY_TIMEOUT_MS: 2_000,
+  /** Таймаут обратного геокодирования DaData, включая чтение тела ответа (мс) */
+  GEOCODER_TIMEOUT_MS: 2_000,
   /** Максимум файлов в одном пакете экспорта */
   EXPORT_MAX_BATCH_FILES: 10,
   /** Максимальный суммарный объём одного пакета экспорта (байты, 40 МБ) */
@@ -36,7 +36,7 @@ export const CAPTURE_CONFIG = {
   /** Версия формата черновика */
   DRAFT_FORMAT_VERSION: 1,
   /** Версия формата штампа */
-  STAMP_VERSION: 2,
+  STAMP_VERSION: 3,
   /** Срок владения черновиком в fallback-режиме без Web Locks (мс) */
   LEASE_TTL_MS: 15_000,
   /** Период продления fallback-владения (мс) */

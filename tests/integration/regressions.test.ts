@@ -3,7 +3,7 @@ import { CapturePipeline } from '../../src/capture/pipeline';
 import { captureTimestamp } from '../../src/capture/time';
 import { LOCK_NAMES } from '../../src/config/constants';
 import { SingleCanvasPool } from '../../src/imaging/canvas-pool';
-import type { reverseGeocodeGeoapify } from '../../src/platform/geoapify';
+import type { reverseGeocodeDaData } from '../../src/platform/dadata';
 import {
   ADDRESS_CONSENT_STORAGE_KEY,
   CONSENT_REVOCATION_MEMORY_ONLY_WARNING,
@@ -203,11 +203,11 @@ describe('Регрессионные интеграционные тесты (д
       expect(resolvedAfterReload.addressEnabled).toBe(false);
       expect(resolvedAfterReload.pendingSync).toBe(true);
 
-      const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>(async () => ({
+      const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>(async () => ({
         status: 'resolved',
         address: {
           displayText: 'Москва, ул. Строителей, 12',
-          attributionText: '© OpenStreetMap contributors · Geoapify',
+          attributionText: 'DaData',
         },
       }));
 
@@ -226,7 +226,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => fixedDate1,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-after-quota-disable',
         forceFallbackLease: true,
@@ -266,7 +265,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => fixedDate2,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-after-reenable',
         forceFallbackLease: true,
@@ -289,14 +287,19 @@ describe('Регрессионные интеграционные тесты (д
       expect(saved2?.address?.displayText).toBe('Москва, ул. Строителей, 12');
     });
 
-    it('две вкладки без BroadcastChannel: отзыв во второй вкладке блокирует Geoapify в первой через verifyAddressConsent', async () => {
+    it('прежнее разрешение Geoapify не включает DaData', async () => {
+      await db.saveSettings({ addressEnabled: true });
+      expect((await resolveEffectiveAddressConsent(db, true)).addressEnabled).toBe(false);
+    });
+
+    it('две вкладки без BroadcastChannel: отзыв во второй вкладке блокирует DaData в первой через verifyAddressConsent', async () => {
       await persistAddressConsent(db, true, true);
 
-      const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>(async () => ({
+      const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>(async () => ({
         status: 'resolved',
         address: {
           displayText: 'Москва, Тверская ул., 1',
-          attributionText: '© OpenStreetMap contributors · Geoapify',
+          attributionText: 'DaData',
         },
       }));
       const onConsentRevoked = vi.fn();
@@ -309,7 +312,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => fixedDate,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto: vi.fn(async () => ({
           jpegBlob: new Blob(['tab1-jpeg'], { type: 'image/jpeg' }),
           thumbnailBlob: new Blob(['tab1-thumb'], { type: 'image/jpeg' }),
@@ -327,7 +329,7 @@ describe('Регрессионные интеграционные тесты (д
       tab1Pipeline.setAddressEnabled(true, false);
 
       // Вкладка 2 отзывает согласие напрямую в общей БД.
-      await db.saveSettings({ addressEnabled: false });
+      await db.saveSettings({ daDataEnabled: false });
 
       const outcome = await tab1Pipeline.captureFromVideo(
         createReadyVideo(),
@@ -343,14 +345,14 @@ describe('Регрессионные интеграционные тесты (д
       expect(saved?.address).toBeNull();
     });
 
-    it('при ошибке чтения settings (неопределённое состояние) resolveEffectiveAddressConsent возвращает indeterminate: true и Geoapify не вызывается', async () => {
+    it('при ошибке чтения settings (неопределённое состояние) resolveEffectiveAddressConsent возвращает indeterminate: true и DaData не вызывается', async () => {
       vi.spyOn(db, 'getSettings').mockRejectedValue(new Error('IDB read failed'));
 
       const resolved = await resolveEffectiveAddressConsent(db, true);
       expect(resolved.addressEnabled).toBe(false);
       expect(resolved.indeterminate).toBe(true);
 
-      const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+      const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
       const fixedDate = new Date('2026-12-21T12:00:00.000Z');
 
       const pipeline = new CapturePipeline({
@@ -360,7 +362,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => fixedDate,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto: vi.fn(async () => ({
           jpegBlob: new Blob(['indet-jpeg'], { type: 'image/jpeg' }),
           thumbnailBlob: new Blob(['indet-thumb'], { type: 'image/jpeg' }),
@@ -387,7 +388,7 @@ describe('Регрессионные интеграционные тесты (д
       expect(saved?.addressStatus).toBe('disabled');
     });
 
-    it('восстановление черновика никогда не вызывает Geoapify даже при включённом адресе', async () => {
+    it('восстановление черновика никогда не вызывает DaData даже при включённом адресе', async () => {
       await persistAddressConsent(db, true, true);
       const ts = captureTimestamp(new Date('2026-12-21T09:00:00.000Z'));
 
@@ -405,14 +406,13 @@ describe('Регрессионные интеграционные тесты (д
       };
       await db.putDraft(draft);
 
-      const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+      const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
       const pipeline = new CapturePipeline({
         db,
         sync: createDisconnectedSync(),
         canvasPool: new SingleCanvasPool(createMockCanvas),
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto: vi.fn(async () => ({
           jpegBlob: new Blob(['rec-jpeg'], { type: 'image/jpeg' }),
           thumbnailBlob: new Blob(['rec-thumb'], { type: 'image/jpeg' }),
@@ -625,7 +625,7 @@ describe('Регрессионные интеграционные тесты (д
       expect(await db.getPhotoMetadata('draft-held-by-other')).toBeUndefined();
     });
 
-    it('при SecurityError в navigator.locks.request для geoproof:draft:* не даёт unhandled rejection, сохраняет JPEG в памяти, 0 Geoapify и позволяет повторить запись без дубликатов', async () => {
+    it('при SecurityError в navigator.locks.request для geoproof:draft:* не даёт unhandled rejection, сохраняет JPEG в памяти, 0 DaData и позволяет повторить запись без дубликатов', async () => {
       await persistAddressConsent(db, true, true);
 
       const unhandledRejections: unknown[] = [];
@@ -672,11 +672,11 @@ describe('Регрессионные интеграционные тесты (д
           value: rejectDraftLocks,
         });
 
-        const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>(async () => ({
+        const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>(async () => ({
           status: 'resolved',
           address: {
             displayText: 'Москва, Тестовая ул., 1',
-            attributionText: '© OpenStreetMap contributors · Geoapify',
+            attributionText: 'DaData',
           },
         }));
 
@@ -695,7 +695,6 @@ describe('Регрессионные интеграционные тесты (д
           now: () => currentDate,
           reverseGeocode,
           isOnline: () => true,
-          getApiKey: () => 'synthetic-geoapify-key',
           renderPhoto: vi.fn(async () => ({
             jpegBlob: new Blob(['in-memory-jpeg'], { type: 'image/jpeg' }),
             thumbnailBlob: new Blob(['in-memory-thumb'], { type: 'image/jpeg' }),
@@ -853,7 +852,7 @@ describe('Регрессионные интеграционные тесты (д
   });
 
   describe('Раунд 2 · Дефект 1: отзыв согласия при одновременном отказе IndexedDB и localStorage', () => {
-    it('сохраняет отзыв в памяти при двойном QuotaExceededError, автозалечивает хранилища при восстановлении и возобновляет Geoapify только после нового явного согласия', async () => {
+    it('сохраняет отзыв в памяти при двойном QuotaExceededError, автозалечивает хранилища при восстановлении и возобновляет DaData только после нового явного согласия', async () => {
       const manager = new ConsentSessionManager();
 
       // 1. Включаем согласие в обычном режиме.
@@ -895,11 +894,11 @@ describe('Регрессионные интеграционные тесты (д
         /закрытии или перезагрузке/i,
       );
 
-      const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>(async () => ({
+      const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>(async () => ({
         status: 'resolved',
         address: {
           displayText: 'Москва, ул. Строителей, 12',
-          attributionText: '© OpenStreetMap contributors · Geoapify',
+          attributionText: 'DaData',
         },
       }));
       const renderPhoto = vi.fn(async () => ({
@@ -917,7 +916,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => t1,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-double-fail-1',
         forceFallbackLease: true,
@@ -949,7 +947,7 @@ describe('Регрессионные интеграционные тесты (д
       expect(syncHealed.addressEnabled).toBe(false);
       expect(syncHealed.pendingSync).toBe(false);
       expect(syncHealed.warningMessage).toBeNull();
-      expect((await db.getSettings()).addressEnabled).toBe(false);
+      expect((await db.getSettings()).daDataEnabled).toBe(false);
       expect(readLocalConsentMarker()?.addressEnabled).toBe(false);
       expect(readLocalConsentMarker()?.forceDisabled).toBe(false);
 
@@ -961,7 +959,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => t2,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-after-heal-2',
         forceFallbackLease: true,
@@ -997,7 +994,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => t3,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-after-reload-3',
         forceFallbackLease: true,
@@ -1015,12 +1011,12 @@ describe('Регрессионные интеграционные тесты (д
       await waitForCondition(() => !pipeline3.isBusy());
       expect(reverseGeocode).toHaveBeenCalledTimes(0);
 
-      // 6. Новое явное включение согласия сохраняет true и возобновляет Geoapify.
+      // 6. Новое явное включение согласия сохраняет true и возобновляет DaData.
       const reEnableRes = await reloadedManager.enableConsent(db, true);
       expect(reEnableRes.ok).toBe(true);
       expect(reEnableRes.effectiveEnabled).toBe(true);
       expect(reEnableRes.persistedInDb).toBe(true);
-      expect((await db.getSettings()).addressEnabled).toBe(true);
+      expect((await db.getSettings()).daDataEnabled).toBe(true);
 
       const t4 = new Date('2026-12-21T17:03:00.000Z');
       const pipeline4 = new CapturePipeline({
@@ -1030,7 +1026,6 @@ describe('Регрессионные интеграционные тесты (д
         now: () => t4,
         reverseGeocode,
         isOnline: () => true,
-        getApiKey: () => 'synthetic-geoapify-key',
         renderPhoto,
         generateId: () => 'photo-after-explicit-enable-4',
         forceFallbackLease: true,
@@ -1060,7 +1055,7 @@ describe('Регрессионные интеграционные тесты (д
       let interceptFirstEnable = true;
 
       vi.spyOn(db, 'saveSettings').mockImplementation(async (patch) => {
-        if (interceptFirstEnable && patch.addressEnabled === true) {
+        if (interceptFirstEnable && patch.daDataEnabled === true) {
           interceptFirstEnable = false;
           await staleEnableDeferred.promise;
         }
@@ -1085,7 +1080,7 @@ describe('Регрессионные интеграционные тесты (д
       expect(staleEnableRes.effectiveEnabled).toBe(false);
 
       // Менеджер обязан откатить запоздалую запись true обратно в false.
-      expect((await db.getSettings()).addressEnabled).toBe(false);
+      expect((await db.getSettings()).daDataEnabled).toBe(false);
       expect(await manager.verifyForGeocode(db, true)).toBe(false);
       expect(manager.isRevocationPending()).toBe(false);
     });

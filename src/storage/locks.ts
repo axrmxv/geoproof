@@ -241,7 +241,7 @@ export async function acquireDraftLock(
 }
 
 export type SyncEvent =
-  | { type: 'consent-changed'; addressEnabled: boolean; tabId: string }
+  | { type: 'dadata-consent-changed'; addressEnabled: boolean; tabId: string }
   | { type: 'gallery-updated'; tabId: string }
   | { type: 'sw-update-ping'; requestId: string; tabId: string }
   | { type: 'sw-update-pong'; requestId: string; busy: boolean; tabId: string }
@@ -256,7 +256,7 @@ function isSyncEvent(data: unknown): data is SyncEvent {
     return false;
   }
   switch (rec.type) {
-    case 'consent-changed':
+    case 'dadata-consent-changed':
       return typeof rec.addressEnabled === 'boolean';
     case 'gallery-updated':
     case 'sw-updating':

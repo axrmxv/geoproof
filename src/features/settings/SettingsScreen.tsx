@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ATTRIBUTION, CAPTURE_CONFIG, DB_VERSION } from '../../config/constants';
+import { CAPTURE_CONFIG, DB_VERSION } from '../../config/constants';
 import {
   buildSelectionKey,
   exportSingleFallback,
@@ -29,7 +29,11 @@ export interface SettingsScreenProps {
   env: EnvironmentInfo;
   dbUnavailable: boolean;
   addressEnabled: boolean;
-  isGeoapifyReady: boolean;
+  onLock?: () => void;
+  onChangePin?: () => void;
+  previewEnabled?: boolean;
+  onTogglePreview?: (enabled: boolean) => void;
+  isDaDataReady: boolean;
   swState: SwUpdateState;
   galleryRevision: number;
   addressSaveError?: string | null;
@@ -75,7 +79,8 @@ export function SettingsScreen({
   env,
   dbUnavailable,
   addressEnabled,
-  isGeoapifyReady,
+  onLock, onChangePin, previewEnabled = false, onTogglePreview,
+  isDaDataReady,
   swState,
   galleryRevision,
   addressSaveError,
@@ -474,7 +479,7 @@ export function SettingsScreen({
     return 'Недоступно в этом браузере';
   }, [storageEstimate]);
 
-  const effectiveAddressChecked = isGeoapifyReady && addressEnabled;
+  const effectiveAddressChecked = isDaDataReady && addressEnabled;
 
   const offlineStatus =
     swState.offlineStatus ?? (swState.offlineReady ? 'ready' : 'pending');
@@ -506,7 +511,7 @@ export function SettingsScreen({
 
         <label
           htmlFor={addressSwitchId}
-          className={`${styles.toggleRow} ${!isGeoapifyReady ? styles.toggleRowDisabled : ''}`}
+          className={`${styles.toggleRow} ${!isDaDataReady ? styles.toggleRowDisabled : ''}`}
         >
           <span className={styles.toggleLabel}>Определять адрес</span>
           <span className={styles.checkboxWrap}>
@@ -515,15 +520,15 @@ export function SettingsScreen({
               type="checkbox"
               data-switch=""
               checked={effectiveAddressChecked}
-              disabled={!isGeoapifyReady}
+              disabled={!isDaDataReady}
               onChange={(event) => onToggleAddress(event.target.checked)}
             />
           </span>
         </label>
 
-        {!isGeoapifyReady ? (
+        {!isDaDataReady ? (
           <p className={styles.text} role="status">
-            Ключ Geoapify не задан в сборке. Координаты сохраняются локально.
+            Сервис DaData недоступен. Координаты и точность работают без него.
           </p>
         ) : null}
 
@@ -544,30 +549,44 @@ export function SettingsScreen({
           </div>
         ) : null}
 
-        {isGeoapifyReady && (
-          <p className={styles.text}>
-            При включении Geoapify получает координаты и видит ваш IP-адрес. Фотографии
-            остаются на устройстве. После отключения координаты сохраняются локально.
-          </p>
+        {isDaDataReady && (
+          <>
+            <p className={styles.text}>
+              После спуска сервер GeoProof передаст координаты в DaData для поиска ближайшего адреса в России.
+              Фото останется на устройстве.
+            </p>
+            {effectiveAddressChecked && (
+              <>
+                <label className={styles.toggleRow}>
+                  <span className={styles.toggleLabel}>Адрес до съёмки</span>
+                  <input type="checkbox" role="switch" data-switch=""
+                    checked={previewEnabled} onChange={e => onTogglePreview?.(e.target.checked)} />
+                </label>
+                <p className={styles.text}>
+                  В этой сессии координаты поступят на сервер GeoProof и в DaData ещё до спуска
+                  при открытии камеры и перемещении.
+                </p>
+              </>
+            )}
+          </>
         )}
-
         <div className={styles.linksRow}>
-          <a
-            href={ATTRIBUTION.OSM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {ATTRIBUTION.OSM_TEXT}
-          </a>
-          <a
-            href={ATTRIBUTION.GEOAPIFY_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {ATTRIBUTION.GEOAPIFY_TEXT}
+          <a href="https://dadata.ru/product/geolocate/" target="_blank" rel="noopener noreferrer">
+            Обратный геокодер DaData
           </a>
         </div>
       </div>
+
+      {onLock && onChangePin && (
+        <div className={styles.card}>
+          <h2 className={styles.cardTitle}><Icon name="lock" size={19} />Блокировка</h2>
+          <p className={styles.text}>PIN-код для этого браузера. Блокировка через 5 минут в фоне. Файлы в хранилище не зашифрованы.</p>
+          <div className={styles.actionsRow}>
+            <button type="button" className={styles.secondaryBtn} onClick={onChangePin}>Изменить PIN</button>
+            <button type="button" className={styles.secondaryBtn} onClick={onLock}>Заблокировать</button>
+          </div>
+        </div>
+      )}
 
       {/* 2. Локальное хранилище и история */}
       <div className={styles.card}>

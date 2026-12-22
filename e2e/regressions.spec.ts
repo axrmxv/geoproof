@@ -284,6 +284,7 @@ async function getNoReloadMarker(page: Page): Promise<string | null> {
 
 async function openCameraReady(page: Page): Promise<Locator> {
   const openCameraBtn = page.getByRole('button', { name: 'Открыть камеру' });
+  await expect(openCameraBtn.or(page.getByRole('button', { name: 'Сделать снимок' }))).toBeVisible();
   if (await openCameraBtn.isVisible().catch(() => false)) {
     await openCameraBtn.click();
   }
@@ -664,30 +665,26 @@ test.describe('Регрессия 2: исключение лишнего фот�
       page.getByRole('button', { name: `Выбрать снимок ${fileName}`, exact: true });
     const deselectCard = (fileName: string) =>
       page.getByRole('button', { name: `Снять выбор снимок ${fileName}`, exact: true });
-    const shareBatchBtn = page.getByRole('button', {
-      name: 'Поделиться / Сохранить',
+    const galleryShare = page.getByRole('button', {
+      name: 'Поделиться',
       exact: true,
     });
 
-    // 1–3. Выбираем photo1 и photo2, включаем гейт чтения images, жмём «Подготовить пакет (2)»,
+    // 1–3. Включаем гейт до выбора фото, ждём автоматической подготовки,
     // снимаем photo1 во время чтения и отпускаем гейт — устаревший пакет не появляется!
+    await setImagesGetGate(page, true);
     await selectCard(photo1.fileName).click();
     await selectCard(photo2.fileName).click();
-
-    await setImagesGetGate(page, true);
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
     await expect.poll(() => getImagesGetPendingCount(page)).toBeGreaterThanOrEqual(1);
 
     await deselectCard(photo1.fileName).click();
+    await expect(galleryShare).toBeDisabled();
     await releaseImagesGetGate(page, false);
 
     // Кнопка отправки устаревшего пакета из 2 файлов НЕ должна появиться.
-    await expect(shareBatchBtn).toHaveCount(0);
-
-    // 4. Готовим пакет для текущего выбора (только photo2) и проверяем navigator.share.
-    await page.getByRole('button', { name: 'Подготовить пакет (1)' }).click();
-    await expect(shareBatchBtn).toBeVisible();
-    await shareBatchBtn.click();
+    // 4. Ждём новый пакет и проверяем navigator.share.
+    await expect(galleryShare).toBeEnabled();
+    await galleryShare.click();
 
     await expect.poll(async () => (await getSyntheticShareCalls(page)).length).toBe(1);
     const callsAfterGallery1 = await getSyntheticShareCalls(page);
@@ -695,21 +692,18 @@ test.describe('Регрессия 2: исключение лишнего фот�
     expect(callsAfterGallery1[0].fileNames).toEqual([photo2.fileName]);
 
     // 5. Замена выбора при том же количестве: [photo1, photo2] -> [photo1, photo3]
-    await selectCard(photo1.fileName).click();
     await setImagesGetGate(page, true);
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
+    await selectCard(photo1.fileName).click();
     await expect.poll(() => getImagesGetPendingCount(page)).toBeGreaterThanOrEqual(1);
 
     await deselectCard(photo2.fileName).click();
     await selectCard(photo3.fileName).click();
+    await expect(galleryShare).toBeDisabled();
     await releaseImagesGetGate(page, false);
 
     // Старый результат [photo1, photo2] отклонён, несмотря на то же число файлов (2)!
-    await expect(shareBatchBtn).toHaveCount(0);
-
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
-    await expect(shareBatchBtn).toBeVisible();
-    await shareBatchBtn.click();
+    await expect(galleryShare).toBeEnabled();
+    await galleryShare.click();
 
     await expect.poll(async () => (await getSyntheticShareCalls(page)).length).toBe(2);
     const callsAfterSwap = await getSyntheticShareCalls(page);
@@ -720,45 +714,46 @@ test.describe('Регрессия 2: исключение лишнего фот�
     expect(callsAfterSwap[1].fileNames).not.toContain(photo2.fileName);
 
     // 6. Снятие всего выбора во время подготовки -> после завершения чтения кнопка не появляется.
+    await deselectCard(photo3.fileName).click();
     await setImagesGetGate(page, true);
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
+    await selectCard(photo3.fileName).click();
     await expect.poll(() => getImagesGetPendingCount(page)).toBeGreaterThanOrEqual(1);
 
     await deselectCard(photo1.fileName).click();
     await deselectCard(photo3.fileName).click();
     await releaseImagesGetGate(page, false);
 
-    await expect(shareBatchBtn).toHaveCount(0);
+    await expect(galleryShare).toHaveCount(0);
 
     // 7. Поштучный fallback (navigator.canShare => false): снятие выбора во время чтения
     // не рендерит устаревший поштучный список для снятого снимка.
     await setSyntheticShareBehavior(page, 'unsupported');
+    await setImagesGetGate(page, true);
     await selectCard(photo1.fileName).click();
     await selectCard(photo2.fileName).click();
-
-    await setImagesGetGate(page, true);
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
     await expect.poll(() => getImagesGetPendingCount(page)).toBeGreaterThanOrEqual(1);
 
     await deselectCard(photo1.fileName).click();
     await releaseImagesGetGate(page, false);
 
-    await expect(page.getByText('Поштучное сохранение выбранных файлов:')).toHaveCount(0);
+    await expect(page.getByText('Сохранить по одному')).toHaveCount(0);
 
     // Теперь готовим [photo2, photo3] при unsupported — поштучный список содержит строго их.
     await selectCard(photo3.fileName).click();
-    await page.getByRole('button', { name: 'Подготовить пакет (2)' }).click();
-    await expect(page.getByText('Поштучное сохранение выбранных файлов:')).toBeVisible();
+    await galleryShare.click();
+    await expect(page.getByText('Сохранить по одному')).toBeVisible();
     const fallbackContainer = page
-      .getByText('Поштучное сохранение выбранных файлов:')
+      .getByText('Сохранить по одному')
       .locator('..');
     await expect(fallbackContainer).toContainText(photo2.fileName);
     await expect(fallbackContainer).toContainText(photo3.fileName);
     await expect(fallbackContainer).not.toContainText(photo1.fileName);
 
+    await page.getByRole('dialog').getByRole('button', { name: 'Отмена' }).click();
     // Возвращаем режим resolve перед проверкой экрана Настроек.
     await setSyntheticShareBehavior(page, 'resolve');
 
+    const shareBatchBtn = page.getByRole('button', { name: 'Поделиться / Сохранить', exact: true });
     // ===== Часть B: Настройки =====
     await bottomNav.getByRole('button', { name: 'Настройки' }).click();
     await expect(page.getByRole('heading', { name: 'Настройки' })).toBeVisible();
@@ -793,7 +788,7 @@ test.describe('Регрессия 2: исключение лишнего фот�
 // ============================================================================
 // Группа 3 — Дефект 3: Передача координат после отключения адреса
 // ============================================================================
-test.describe('Регрессия 3: ноль запросов Geoapify после отзыва согласия', () => {
+test.describe('Регрессия 3: ноль запросов DaData после отзыва согласия', () => {
   test.beforeEach(({ browserName }) => {
     test.skip(browserName === 'webkit', WEBKIT_CAMERA_SKIP_REASON);
   });
@@ -803,26 +798,15 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
     context,
   }) => {
     test.setTimeout(60_000);
-    const geoapifyCalls: string[] = [];
+    const geocoderCalls: string[] = [];
 
-    await context.route('https://api.geoapify.com/v1/geocode/reverse*', async (route) => {
-      geoapifyCalls.push(route.request().url());
+    await context.route('**/geocoder/address', async (route) => {
+      geocoderCalls.push(route.request().url());
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          results: [
-            {
-              city: 'Москва',
-              street: 'ул. Проверочная',
-              housenumber: '7',
-              formatted: 'Москва, ул. Проверочная, 7',
-              datasource: {
-                sourcename: 'openstreetmap',
-                attribution: '© OpenStreetMap contributors',
-              },
-            },
-          ],
+          suggestions: [{ data: { city: 'Москва', street_with_type: 'ул Проверочная', house: '7' } }],
         }),
       });
     });
@@ -839,11 +823,11 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
     if (!(await addressSwitch.isEnabled())) {
       await expect(addressSwitch).toBeDisabled();
       await expect(addressSwitch).not.toBeChecked();
-      expect(geoapifyCalls).toEqual([]);
+      expect(geocoderCalls).toEqual([]);
       test.info().annotations.push({
         type: 'note',
         description:
-          'Сборка без VITE_GEOAPIFY_API_KEY: проверено принудительное отключение и 0 запросов; полный сценарий отзыва выполняется на сборке с ключом.',
+          'Сборка без DADATA_API: проверено принудительное отключение и 0 запросов; полный сценарий отзыва выполняется на сборке с ключом.',
       });
       return;
     }
@@ -874,7 +858,7 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
     await expect(switchAfterReload).toBeVisible();
     await expect(switchAfterReload).not.toBeChecked();
 
-    // 5. Открываем камеру, снимаем кадр с валидным GPS -> 0 запросов к Geoapify!
+    // 5. Открываем камеру, снимаем кадр с валидным GPS -> 0 запросов к DaData!
     const shutterBtn = await openCameraReady(page);
     await shutterBtn.click();
     await expect
@@ -887,7 +871,7 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
       )
       .toEqual({ photos: 1, drafts: 0 });
 
-    expect(geoapifyCalls).toEqual([]);
+    expect(geocoderCalls).toEqual([]);
     const snap1 = await getIdbSnapshot(page);
     expect(snap1.photos[0].addressStatus).toBe('disabled');
     expect(snap1.photos[0].addressText).toBeNull();
@@ -921,37 +905,26 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
       )
       .toEqual({ photos: 2, drafts: 0 });
 
-    expect(geoapifyCalls).toHaveLength(1);
+    expect(geocoderCalls).toHaveLength(1);
     const snap2 = await getIdbSnapshot(page);
     expect(snap2.photos[1].addressStatus).toBe('resolved');
     expect(snap2.photos[1].addressText).toContain('Москва');
   });
 
-  test('3B. Отзыв согласия из другого окна без BroadcastChannel -> 0 запросов к Geoapify', async ({
+  test('3B. Отзыв согласия из другого окна без BroadcastChannel -> 0 запросов к DaData', async ({
     page,
     context,
   }) => {
     test.setTimeout(60_000);
-    const geoapifyCalls: string[] = [];
+    const geocoderCalls: string[] = [];
 
-    await context.route('https://api.geoapify.com/v1/geocode/reverse*', async (route) => {
-      geoapifyCalls.push(route.request().url());
+    await context.route('**/geocoder/address', async (route) => {
+      geocoderCalls.push(route.request().url());
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          results: [
-            {
-              city: 'Москва',
-              street: 'ул. Запретная',
-              housenumber: '1',
-              formatted: 'Москва, ул. Запретная, 1',
-              datasource: {
-                sourcename: 'openstreetmap',
-                attribution: '© OpenStreetMap contributors',
-              },
-            },
-          ],
+          suggestions: [{ data: { city: 'Москва', street_with_type: 'ул Проверочная', house: '7' } }],
         }),
       });
     });
@@ -967,11 +940,11 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
 
     if (!(await addressSwitch.isEnabled())) {
       await expect(addressSwitch).toBeDisabled();
-      expect(geoapifyCalls).toEqual([]);
+      expect(geocoderCalls).toEqual([]);
       test.info().annotations.push({
         type: 'note',
         description:
-          'Сборка без VITE_GEOAPIFY_API_KEY: проверено отключение и 0 запросов; полный сценарий между окнами выполняется на сборке с ключом.',
+          'Сборка без DADATA_API: проверено отключение и 0 запросов; полный сценарий между окнами выполняется на сборке с ключом.',
       });
       return;
     }
@@ -1017,7 +990,7 @@ test.describe('Регрессия 3: ноль запросов Geoapify посл
         )
         .toEqual({ photos: 1, drafts: 0 });
 
-      expect(geoapifyCalls).toEqual([]);
+      expect(geocoderCalls).toEqual([]);
       const snap = await getIdbSnapshot(page);
       expect(snap.photos[0].addressStatus).toBe('disabled');
       expect(snap.photos[0].addressText).toBeNull();
@@ -1446,9 +1419,9 @@ test.describe('Регрессия 6: мобильная компоновка, в
           48,
         );
         await expectBoxInsideViewport(
-          page.getByRole('button', { name: 'Снять без геоданных' }),
+          page.getByRole('switch', { name: 'Геоданные' }),
           vp,
-          `${contextLabel}: съёмка без геоданных`,
+          `${contextLabel}: переключатель геоданных`,
           48,
         );
 
@@ -1700,26 +1673,15 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
     context,
   }) => {
     test.setTimeout(90_000);
-    const geoapifyCalls: string[] = [];
+    const geocoderCalls: string[] = [];
 
-    await context.route('https://api.geoapify.com/v1/geocode/reverse*', async (route) => {
-      geoapifyCalls.push(route.request().url());
+    await context.route('**/geocoder/address', async (route) => {
+      geocoderCalls.push(route.request().url());
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          results: [
-            {
-              city: 'Москва',
-              street: 'ул. Проверочная',
-              housenumber: '8',
-              formatted: 'Москва, ул. Проверочная, 8',
-              datasource: {
-                sourcename: 'openstreetmap',
-                attribution: '© OpenStreetMap contributors',
-              },
-            },
-          ],
+          suggestions: [{ data: { city: 'Москва', street_with_type: 'ул Проверочная', house: '7' } }],
         }),
       });
     });
@@ -1739,11 +1701,11 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
     if (!(await addressSwitch.isEnabled())) {
       await expect(addressSwitch).toBeDisabled();
       await expect(addressSwitch).not.toBeChecked();
-      expect(geoapifyCalls).toEqual([]);
+      expect(geocoderCalls).toEqual([]);
       test.info().annotations.push({
         type: 'note',
         description:
-          'Сборка без VITE_GEOAPIFY_API_KEY: проверено принудительное отключение и 0 запросов; полный сценарий двойного отказа выполняется на сборке с ключом.',
+          'Сборка без DADATA_API: проверено принудительное отключение и 0 запросов; полный сценарий двойного отказа выполняется на сборке с ключом.',
       });
       return;
     }
@@ -1778,7 +1740,7 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
     await expect(onboardingAlert).toBeVisible();
     await expect(onboardingAlert).toContainText('При закрытии или перезагрузке');
 
-    // Открываем камеру и делаем снимок с валидным GPS -> 0 запросов Geoapify и addressStatus === 'disabled'.
+    // Открываем камеру и делаем снимок с валидным GPS -> 0 запросов DaData и addressStatus === 'disabled'.
     const shutterBtnA = await openCameraReady(page);
     await shutterBtnA.click();
     await expect
@@ -1791,7 +1753,7 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
       )
       .toEqual({ photos: 1, drafts: 0 });
 
-    expect(geoapifyCalls).toEqual([]);
+    expect(geocoderCalls).toEqual([]);
     const snapA = await getIdbSnapshot(page);
     expect(snapA.photos[0].addressStatus).toBe('disabled');
     expect(snapA.photos[0].addressText).toBeNull();
@@ -1833,7 +1795,7 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
       )
       .toEqual({ photos: 2, drafts: 0 });
 
-    expect(geoapifyCalls).toEqual([]);
+    expect(geocoderCalls).toEqual([]);
     const snapB = await getIdbSnapshot(page);
     expect(snapB.photos[1].addressStatus).toBe('disabled');
     expect(snapB.photos[1].addressText).toBeNull();
@@ -1863,7 +1825,7 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
       )
       .toEqual({ photos: 3, drafts: 0 });
 
-    expect(geoapifyCalls).toEqual([]);
+    expect(geocoderCalls).toEqual([]);
     const snapC = await getIdbSnapshot(page);
     expect(snapC.photos[2].addressStatus).toBe('disabled');
 
@@ -1894,7 +1856,7 @@ test.describe('Регрессия 8: двойной отказ IDB + localStorag
       )
       .toEqual({ photos: 4, drafts: 0 });
 
-    expect(geoapifyCalls).toHaveLength(1);
+    expect(geocoderCalls).toHaveLength(1);
     const snapD = await getIdbSnapshot(page);
     expect(snapD.photos[3].addressStatus).toBe('resolved');
     expect(snapD.photos[3].addressText).toContain('Москва');

@@ -80,6 +80,8 @@ export interface AddressInfo {
 export type DraftAddressMode = 'enabled' | 'disabled' | 'no-coords';
 
 export interface DraftRecord {
+  omitLocation?: boolean;
+  previewAddress?: AddressInfo | null;
   id: string;
   cleanBlob: Blob;
   width: number;
@@ -97,6 +99,7 @@ export interface DraftRecord {
 }
 
 export interface PhotoMetadata {
+  omitLocation?: boolean;
   id: string;
   capturedAtEpochMs: number;
   localDateKey: string;
@@ -126,6 +129,7 @@ export interface ThumbnailRecord {
 }
 
 export interface SettingsRecord {
+  daDataEnabled?: boolean;
   key: 'app';
   addressEnabled: boolean;
   onboardingDismissed: boolean;
@@ -248,6 +252,7 @@ export interface EnvironmentInfo {
 }
 
 export interface StampInput {
+  omitLocation?: boolean;
   timestamp: CapturedTimestamp;
   position: GeoPositionSnapshot | null;
   addressStatus: AddressStatus;

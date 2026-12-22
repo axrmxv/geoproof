@@ -5,7 +5,7 @@ import {
   SingleCanvasPool,
 } from '../imaging/canvas-pool';
 import { renderStampedJpegAndThumbnail } from '../imaging/renderer';
-import { getGeoapifyApiKey, reverseGeocodeGeoapify } from '../platform/geoapify';
+import { reverseGeocodeDaData } from '../platform/dadata';
 import { readLocalConsentMarker } from '../storage/consent';
 import {
   type GeoProofDB,
@@ -49,9 +49,8 @@ export interface CapturePipelineDeps {
   sync: CrossTabSync;
   canvasPool?: SingleCanvasPool;
   now?: () => Date;
-  reverseGeocode?: typeof reverseGeocodeGeoapify;
+  reverseGeocode?: typeof reverseGeocodeDaData;
   isOnline?: () => boolean;
-  getApiKey?: () => string;
   renderPhoto?: typeof renderStampedJpegAndThumbnail;
   generateId?: () => string;
   forceFallbackLease?: boolean;
@@ -68,6 +67,7 @@ interface PendingCaptureBuffer {
   evaluation: PositionEvaluation;
   addressEnabledAtCapture: boolean;
   previewUrl: string;
+  previewAddress?: AddressInfo | null;
 }
 
 interface AcceptedCaptureItem {
@@ -80,6 +80,8 @@ interface AcceptedCaptureItem {
   positionAgeMs: number | null;
   addressMode: DraftAddressMode;
   addressRevoked: boolean;
+  omitLocation?: boolean;
+  previewAddress?: AddressInfo | null;
 }
 
 interface FailureRenderContext {
@@ -256,9 +258,8 @@ export class CapturePipeline {
   private readonly sync: CrossTabSync;
   private readonly canvasPool: SingleCanvasPool;
   private readonly now: () => Date;
-  private readonly reverseGeocode: typeof reverseGeocodeGeoapify;
+  private readonly reverseGeocode: typeof reverseGeocodeDaData;
   private readonly isOnline: () => boolean;
-  private readonly getApiKey: () => string;
   private readonly renderPhoto: typeof renderStampedJpegAndThumbnail;
   private readonly generateId: () => string;
   private readonly forceFallbackLease: boolean;
@@ -306,9 +307,8 @@ export class CapturePipeline {
     this.sync = deps.sync;
     this.canvasPool = deps.canvasPool ?? new SingleCanvasPool();
     this.now = deps.now ?? (() => new Date());
-    this.reverseGeocode = deps.reverseGeocode ?? reverseGeocodeGeoapify;
+    this.reverseGeocode = deps.reverseGeocode ?? reverseGeocodeDaData;
     this.isOnline = deps.isOnline ?? defaultIsOnline;
-    this.getApiKey = deps.getApiKey ?? getGeoapifyApiKey;
     this.renderPhoto = deps.renderPhoto ?? renderStampedJpegAndThumbnail;
     this.generateId = deps.generateId ?? defaultGenerateId;
     this.forceFallbackLease = Boolean(deps.forceFallbackLease);
@@ -330,7 +330,7 @@ export class CapturePipeline {
       if (this.disposed || event.tabId === getTabId()) {
         return;
       }
-      if (event.type === 'consent-changed') {
+      if (event.type === 'dadata-consent-changed') {
         this.setAddressEnabled(event.addressEnabled, false);
       } else if (event.type === 'gallery-updated' && !this.state.dbUnavailable) {
         void this.refreshLastSavedPhoto();
@@ -391,7 +391,7 @@ export class CapturePipeline {
 
     if (broadcast) {
       this.sync.post({
-        type: 'consent-changed',
+        type: 'dadata-consent-changed',
         addressEnabled: enabled,
         tabId: getTabId(),
       });
@@ -444,7 +444,7 @@ export class CapturePipeline {
   async captureFromVideo(
     video: HTMLVideoElement,
     livePosition: GeoPositionSnapshot | null,
-    options?: { forceNoCoords?: boolean },
+    options?: { forceNoCoords?: boolean; previewAddress?: AddressInfo | null },
   ): Promise<CaptureOutcome> {
     if (
       this.disposed ||
@@ -484,6 +484,7 @@ export class CapturePipeline {
       : null;
     const evaluation = evaluatePosition(posCopy, timestamp.capturedAtEpochMs);
     const addressEnabledAtCapture = this.addressEnabled;
+    const previewAddress = options?.previewAddress;
 
     this.updateState({ isCapturingCanvas: true });
 
@@ -538,6 +539,7 @@ export class CapturePipeline {
         timestamp,
         evaluation,
         addressEnabledAtCapture,
+        previewAddress,
         previewUrl,
       };
       this.updateState({
@@ -564,6 +566,8 @@ export class CapturePipeline {
         height,
         timestamp,
         position: finalPosition,
+        omitLocation: options?.forceNoCoords === true,
+        previewAddress: addressMode === 'enabled' ? previewAddress : undefined,
         positionAgeMs: finalPositionAgeMs,
         addressMode,
         addressRevoked: addressMode !== 'enabled' || !this.addressEnabled,
@@ -603,6 +607,8 @@ export class CapturePipeline {
         height: pending.height,
         timestamp: pending.timestamp,
         position,
+        omitLocation: !useCoords && pending.evaluation.status === 'low-accuracy',
+        previewAddress: addressMode === 'enabled' ? pending.previewAddress : undefined,
         positionAgeMs,
         addressMode,
         addressRevoked: addressMode !== 'enabled' || !this.addressEnabled,
@@ -689,19 +695,20 @@ export class CapturePipeline {
             continue;
           }
 
-          // Восстановление НИКОГДА не обращается к Geoapify.
-          const addressStatus: AddressStatus =
-            draft.position === null
-              ? 'no-coords'
-              : draft.addressMode === 'enabled'
-                ? 'unavailable'
-                : 'disabled';
+          // Восстановление НИКОГДА не обращается к DaData.
+          const savedPreview = draft.position && !draft.omitLocation && draft.addressMode === 'enabled'
+            ? draft.previewAddress ?? null : null;
+          const revoked = !!savedPreview && !await this.verifyConsentBeforeGeocode();
+          const address = revoked ? null : savedPreview;
+          const addressStatus: AddressStatus = address ? 'resolved'
+            : resolveOfflineAddressStatus(draft.position, draft.addressMode, revoked);
 
           const stampInput: StampInput = {
             timestamp: draft.timestamp,
             position: draft.position,
+            ...(draft.omitLocation ? { omitLocation: true } : {}),
             addressStatus,
-            address: null,
+            address,
           };
 
           let rendered: Awaited<ReturnType<typeof renderStampedJpegAndThumbnail>>;
@@ -729,9 +736,10 @@ export class CapturePipeline {
             jpegSize: rendered.jpegBlob.size,
             thumbnailSize: rendered.thumbnailBlob.size,
             position: draft.position,
+            ...(draft.omitLocation ? { omitLocation: true } : {}),
             positionAgeMs: draft.positionAgeMs,
             addressStatus,
-            address: null,
+            address,
             recovered: true,
           });
 
@@ -755,7 +763,7 @@ export class CapturePipeline {
             this.failureLock = lock;
             this.failureContext = {
               addressStatus,
-              address: null,
+              address,
               recovered: true,
             };
             this.updateState({
@@ -890,6 +898,7 @@ export class CapturePipeline {
           {
             timestamp: draft.timestamp,
             position: draft.position,
+            ...(draft.omitLocation ? { omitLocation: true } : {}),
             addressStatus,
             address,
           },
@@ -916,6 +925,7 @@ export class CapturePipeline {
         jpegSize: rendered.jpegBlob.size,
         thumbnailSize: rendered.thumbnailBlob.size,
         position: draft.position,
+        ...(draft.omitLocation ? { omitLocation: true } : {}),
         positionAgeMs: draft.positionAgeMs,
         addressStatus,
         address,
@@ -1051,7 +1061,7 @@ export class CapturePipeline {
   }
 
   private async processAcceptedCapture(item: AcceptedCaptureItem): Promise<void> {
-    // Ветка 1: БД недоступна — без обращения к БД и Geoapify.
+    // Ветка 1: БД недоступна — без обращения к БД и DaData.
     if (this.state.dbUnavailable) {
       await this.handleDbUnavailableCapture(item);
       return;
@@ -1072,7 +1082,7 @@ export class CapturePipeline {
       });
     } catch (err: unknown) {
       // Отказ получения блокировки (например, SecurityError Web Locks):
-      // не обращаемся к Geoapify, рендерим JPEG локально и сохраняем кадр в памяти.
+      // не обращаемся к DaData, рендерим JPEG локально и сохраняем кадр в памяти.
       const offlineStatus = resolveOfflineAddressStatus(
         item.position,
         item.addressMode,
@@ -1083,6 +1093,7 @@ export class CapturePipeline {
         {
           timestamp: item.timestamp,
           position: item.position,
+          ...(item.omitLocation ? { omitLocation: true } : {}),
           addressStatus: offlineStatus,
           address: null,
         },
@@ -1140,7 +1151,7 @@ export class CapturePipeline {
         await this.db.putDraft(draft);
       } catch (err: unknown) {
         const isQuota = isQuotaExceededError(err);
-        // НЕ вызываем Geoapify при ошибке транзакции A!
+        // НЕ вызываем DaData при ошибке транзакции A!
         const offlineStatus = resolveOfflineAddressStatus(
           item.position,
           item.addressMode,
@@ -1151,6 +1162,7 @@ export class CapturePipeline {
           {
             timestamp: item.timestamp,
             position: item.position,
+            ...(item.omitLocation ? { omitLocation: true } : {}),
             addressStatus: offlineStatus,
             address: null,
           },
@@ -1190,7 +1202,7 @@ export class CapturePipeline {
         return;
       }
 
-      // 3. Опциональное обратное геокодирование Geoapify (≤ 1 запрос, до 2 с).
+      // 3. Опциональное обратное геокодирование DaData (≤ 1 запрос, до 2 с).
       let addressStatus: AddressStatus;
       let address: AddressInfo | null = null;
 
@@ -1218,8 +1230,11 @@ export class CapturePipeline {
           addressStatus = 'disabled';
           address = null;
         } else {
-          const apiKey = this.getApiKey().trim();
-          if (!apiKey || !this.isOnline()) {
+          if (item.previewAddress !== undefined) {
+            // Адрес уже был на экране. Не запрашиваем его повторно и не дополняем кадр позже.
+            address = item.previewAddress;
+            addressStatus = address ? 'resolved' : 'unavailable';
+          } else if (!this.isOnline()) {
             addressStatus = 'unavailable';
           } else {
             const controller = new AbortController();
@@ -1228,7 +1243,6 @@ export class CapturePipeline {
               const result = await this.reverseGeocode({
                 lat: item.position.latitude,
                 lon: item.position.longitude,
-                apiKey,
                 signal: controller.signal,
                 isOnline: this.isOnline,
               });
@@ -1274,6 +1288,7 @@ export class CapturePipeline {
       const stampInput: StampInput = {
         timestamp: item.timestamp,
         position: item.position,
+        ...(item.omitLocation ? { omitLocation: true } : {}),
         addressStatus,
         address,
       };
@@ -1331,6 +1346,7 @@ export class CapturePipeline {
         jpegSize: rendered.jpegBlob.size,
         thumbnailSize: rendered.thumbnailBlob.size,
         position: item.position,
+        ...(item.omitLocation ? { omitLocation: true } : {}),
         positionAgeMs: item.positionAgeMs,
         addressStatus,
         address,
@@ -1415,6 +1431,7 @@ export class CapturePipeline {
         {
           timestamp: item.timestamp,
           position: item.position,
+          ...(item.omitLocation ? { omitLocation: true } : {}),
           addressStatus,
           address: null,
         },
@@ -1433,6 +1450,7 @@ export class CapturePipeline {
         jpegSize: rendered.jpegBlob.size,
         thumbnailSize: rendered.thumbnailBlob.size,
         position: item.position,
+        ...(item.omitLocation ? { omitLocation: true } : {}),
         positionAgeMs: item.positionAgeMs,
         addressStatus,
         address: null,
@@ -1514,6 +1532,7 @@ export class CapturePipeline {
         jpegSize: rendered.jpegBlob.size,
         thumbnailSize: rendered.thumbnailBlob.size,
         position: item.position,
+        ...(item.omitLocation ? { omitLocation: true } : {}),
         positionAgeMs: item.positionAgeMs,
         addressStatus: stampInput.addressStatus,
         address: stampInput.address,
@@ -1585,6 +1604,7 @@ export class CapturePipeline {
           {
             timestamp: draft.timestamp,
             position: draft.position,
+            ...(draft.omitLocation ? { omitLocation: true } : {}),
             addressStatus,
             address,
           },
@@ -1600,6 +1620,7 @@ export class CapturePipeline {
           jpegSize: rendered.jpegBlob.size,
           thumbnailSize: rendered.thumbnailBlob.size,
           position: draft.position,
+          ...(draft.omitLocation ? { omitLocation: true } : {}),
           positionAgeMs: draft.positionAgeMs,
           addressStatus,
           address,
@@ -1695,7 +1716,7 @@ export class CapturePipeline {
     }
   }
 
-  private async verifyConsentBeforeGeocode(): Promise<boolean> {
+  async verifyConsentBeforeGeocode(): Promise<boolean> {
     if (this.disposed || !this.addressEnabled) {
       return false;
     }
@@ -1716,7 +1737,7 @@ export class CapturePipeline {
 
     try {
       const dbSettings = await this.db.getSettings();
-      if (dbSettings.updatedAtEpochMs > 0 && !dbSettings.addressEnabled) {
+      if (dbSettings.updatedAtEpochMs > 0 && !dbSettings.daDataEnabled) {
         return false;
       }
       if (
@@ -1833,8 +1854,10 @@ export class CapturePipeline {
       height: item.height,
       timestamp: item.timestamp,
       position: item.position,
+      ...(item.omitLocation ? { omitLocation: true } : {}),
       positionAgeMs: item.positionAgeMs,
       addressMode: item.addressMode,
+      ...(item.previewAddress && !item.addressRevoked ? { previewAddress: item.previewAddress } : {}),
       draftFormatVersion: CAPTURE_CONFIG.DRAFT_FORMAT_VERSION,
       createdAtEpochMs: Date.now(),
     };
@@ -1857,6 +1880,7 @@ export class CapturePipeline {
     thumbnailSize: number;
     position: GeoPositionSnapshot | null;
     positionAgeMs: number | null;
+    omitLocation?: boolean;
     addressStatus: AddressStatus;
     address: AddressInfo | null;
     recovered?: boolean;
@@ -1873,6 +1897,7 @@ export class CapturePipeline {
       sizeBytes: params.jpegSize,
       thumbnailSizeBytes: params.thumbnailSize,
       position: params.position,
+      ...(params.omitLocation ? { omitLocation: true } : {}),
       positionAgeMs: params.positionAgeMs,
       addressStatus: params.addressStatus,
       address: params.address,

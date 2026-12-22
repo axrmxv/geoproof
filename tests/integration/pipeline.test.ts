@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapturePipeline } from '../../src/capture/pipeline';
 import { captureTimestamp } from '../../src/capture/time';
 import { SingleCanvasPool } from '../../src/imaging/canvas-pool';
-import type { reverseGeocodeGeoapify } from '../../src/platform/geoapify';
+import type { reverseGeocodeDaData } from '../../src/platform/dadata';
 import { GeoProofDB } from '../../src/storage/db';
 import { CrossTabSync } from '../../src/storage/locks';
 import type {
@@ -111,7 +111,7 @@ describe('CapturePipeline integration', () => {
     vi.restoreAllMocks();
   });
 
-  it('выполняет полный цикл A → Geoapify → рендер → B с верным порядком и статусом после tx.done', async () => {
+  it('выполняет полный цикл A → DaData → рендер → B с верным порядком и статусом после tx.done', async () => {
     const fixedDate = new Date('2026-12-21T09:41:08.125Z');
     const geocodeDeferred = createDeferred<GeocoderResult>();
     const orderEvents: string[] = [];
@@ -162,7 +162,6 @@ describe('CapturePipeline integration', () => {
       now: () => fixedDate,
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       generateId: () => 'photo-1',
       forceFallbackLease: true,
@@ -178,7 +177,7 @@ describe('CapturePipeline integration', () => {
 
     await waitForCondition(() => reverseGeocode.mock.calls.length === 1);
 
-    // Черновик уже записан в БД ДО запроса Geoapify, а статус ещё не "Сохранено в GeoProof".
+    // Черновик уже записан в БД ДО запроса DaData, а статус ещё не "Сохранено в GeoProof".
     expect(draftPresentDuringGeocode).toBe(true);
     expect(statusDuringGeocode).not.toBe('Сохранено в GeoProof');
     expect(await db.getPhotoMetadata('photo-1')).toBeUndefined();
@@ -190,7 +189,7 @@ describe('CapturePipeline integration', () => {
         city: 'Москва',
         street: 'ул. Строителей',
         housenumber: '12',
-        attributionText: '© OpenStreetMap contributors · Geoapify',
+        attributionText: 'DaData',
       },
     });
 
@@ -226,7 +225,7 @@ describe('CapturePipeline integration', () => {
     const now = new Date('2026-12-31T23:59:59.125Z');
     const timestamp = captureTimestamp(now);
     const putDraft = vi.spyOn(db, 'putDraft');
-    const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+    const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
     const renderPhoto = vi.fn(async (_blob: Blob, _input: StampInput) => ({
       jpegBlob: new Blob(['jpeg'], { type: 'image/jpeg' }),
       thumbnailBlob: new Blob(['thumb'], { type: 'image/jpeg' }),
@@ -238,7 +237,6 @@ describe('CapturePipeline integration', () => {
       canvasPool: new SingleCanvasPool(createMockCanvas),
       now: () => now,
       isOnline: () => true,
-      getApiKey: () => 'synthetic-key',
       generateId: () => 'without-geo',
       forceFallbackLease: true,
     });
@@ -260,7 +258,7 @@ describe('CapturePipeline integration', () => {
     expect(putDraft.mock.calls[0][0]).toMatchObject({
       timestamp, position: null, positionAgeMs: null, addressMode: 'no-coords',
     });
-    const stamp = { timestamp, position: null, address: null, addressStatus: 'no-coords' };
+    const stamp = { timestamp, omitLocation: true, position: null, address: null, addressStatus: 'no-coords' };
     expect(renderPhoto.mock.calls[0][1]).toEqual(stamp);
     expect(await db.getPhotoMetadata('without-geo')).toMatchObject({
       ...stamp, positionAgeMs: null, fileName: timestamp.fileName,
@@ -268,7 +266,7 @@ describe('CapturePipeline integration', () => {
     expect(reverseGeocode).not.toHaveBeenCalled();
   });
 
-  it('отменяет запрос Geoapify при отзыве согласия и игнорирует поздний ответ', async () => {
+  it('отменяет запрос DaData при отзыве согласия и игнорирует поздний ответ', async () => {
     const fixedDate = new Date('2026-12-21T10:00:00.000Z');
     const geocodeDeferred = createDeferred<GeocoderResult>();
     let capturedSignal: AbortSignal | undefined;
@@ -292,7 +290,6 @@ describe('CapturePipeline integration', () => {
       now: () => fixedDate,
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       generateId: () => 'photo-revoked',
       forceFallbackLease: true,
@@ -317,7 +314,7 @@ describe('CapturePipeline integration', () => {
       status: 'resolved',
       address: {
         displayText: 'Москва, Поздняя ул., 99',
-        attributionText: '© OpenStreetMap contributors · Geoapify',
+        attributionText: 'DaData',
       },
     });
 
@@ -330,7 +327,7 @@ describe('CapturePipeline integration', () => {
     expect(renderPhoto.mock.calls[0]?.[1].addressStatus).toBe('disabled');
   });
 
-  it('не смешивает переставленные ответы Geoapify для двух кадров с разными ID', async () => {
+  it('не смешивает переставленные ответы DaData для двух кадров с разными ID', async () => {
     const t1 = new Date('2026-12-21T11:00:01.000Z');
     const t2 = new Date('2026-12-21T11:00:02.000Z');
     const dates = [t1, t2];
@@ -361,7 +358,6 @@ describe('CapturePipeline integration', () => {
       now: () => dates[Math.min(callIdx, dates.length - 1)],
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       generateId: () => {
         const id = ids[callIdx];
@@ -392,7 +388,7 @@ describe('CapturePipeline integration', () => {
       status: 'resolved',
       address: {
         displayText: 'Санкт-Петербург, Невский пр., 1',
-        attributionText: '© OpenStreetMap contributors · Geoapify',
+        attributionText: 'DaData',
       },
     });
 
@@ -403,7 +399,7 @@ describe('CapturePipeline integration', () => {
       status: 'resolved',
       address: {
         displayText: 'Москва, Тверская ул., 5',
-        attributionText: '© OpenStreetMap contributors · Geoapify',
+        attributionText: 'DaData',
       },
     });
 
@@ -422,7 +418,7 @@ describe('CapturePipeline integration', () => {
     expect(pipeline.getState().lastSavedPhoto?.metadata.id).toBe('frame-2');
   });
 
-  it('восстанавливает черновики без Geoapify, пропускает занятые другим окном и не зацикливается на нечитаемом', async () => {
+  it('восстанавливает черновики без DaData, пропускает занятые другим окном и не зацикливается на нечитаемом', async () => {
     const ts1 = captureTimestamp(new Date('2026-12-21T08:00:00.000Z'));
     const ts2 = captureTimestamp(new Date('2026-12-21T08:01:00.000Z'));
     const ts3 = captureTimestamp(new Date('2026-12-21T08:02:00.000Z'));
@@ -476,7 +472,7 @@ describe('CapturePipeline integration', () => {
     await db.putDraft(busyOtherTabDraft);
     await db.putDraft(corruptDraft);
 
-    const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+    const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
     const renderPhoto = vi.fn(async () => ({
       jpegBlob: new Blob(['recovered-jpeg'], { type: 'image/jpeg' }),
       thumbnailBlob: new Blob(['recovered-thumb'], { type: 'image/jpeg' }),
@@ -490,7 +486,6 @@ describe('CapturePipeline integration', () => {
       canvasPool: new SingleCanvasPool(createMockCanvas),
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       forceFallbackLease: true,
     });
@@ -518,9 +513,30 @@ describe('CapturePipeline integration', () => {
     await pipeline.recoverDrafts();
     expect(renderPhoto).toHaveBeenCalledTimes(1);
     expect(reverseGeocode).not.toHaveBeenCalled();
+
+    const previewAddress = { displayText: 'Казань', attributionText: 'DaData' };
+    await db.saveSettings({ daDataEnabled: true });
+    await db.putDraft({ ...validDraft, id: 'preview-allowed', previewAddress });
+    await db.putDraft({ ...validDraft, id: 'omitted', position: null, positionAgeMs: null,
+      addressMode: 'no-coords', omitLocation: true });
+    await pipeline.recoverDrafts();
+    expect(await db.getPhotoMetadata('preview-allowed')).toMatchObject({
+      addressStatus: 'resolved', address: previewAddress,
+    });
+    expect(await db.getPhotoMetadata('omitted')).toMatchObject({
+      position: null, omitLocation: true, address: null,
+    });
+
+    await db.saveSettings({ daDataEnabled: false });
+    await db.putDraft({ ...validDraft, id: 'preview-revoked', previewAddress });
+    await pipeline.recoverDrafts();
+    expect(await db.getPhotoMetadata('preview-revoked')).toMatchObject({
+      addressStatus: 'disabled', address: null,
+    });
+    expect(reverseGeocode).not.toHaveBeenCalled();
   });
 
-  it('обрабатывает QuotaExceededError в транзакции A: без Geoapify, JPEG в памяти и успешный повтор', async () => {
+  it('обрабатывает QuotaExceededError в транзакции A: без DaData, JPEG в памяти и успешный повтор', async () => {
     const fixedDate = new Date('2026-12-21T12:00:00.000Z');
     const origPutDraft = db.putDraft.bind(db);
     let failOnce = true;
@@ -533,7 +549,7 @@ describe('CapturePipeline integration', () => {
       return origPutDraft(draft);
     });
 
-    const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+    const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
     const renderPhoto = vi.fn(async () => ({
       jpegBlob: new Blob(['quota-a-jpeg'], { type: 'image/jpeg' }),
       thumbnailBlob: new Blob(['quota-a-thumb'], { type: 'image/jpeg' }),
@@ -548,7 +564,6 @@ describe('CapturePipeline integration', () => {
       now: () => fixedDate,
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       generateId: () => 'photo-quota-a',
       forceFallbackLease: true,
@@ -652,10 +667,10 @@ describe('CapturePipeline integration', () => {
     expect(await db.getPhotoMetadata('photo-quota-b')).toBeUndefined();
   });
 
-  it('при недоступной БД (dbUnavailable) готовит JPEG в памяти без обращения к БД и Geoapify', async () => {
+  it('при недоступной БД (dbUnavailable) готовит JPEG в памяти без обращения к БД и DaData', async () => {
     const fixedDate = new Date('2026-12-21T14:00:00.000Z');
     const putDraftSpy = vi.spyOn(db, 'putDraft');
-    const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+    const reverseGeocode = vi.fn<typeof reverseGeocodeDaData>();
     const renderPhoto = vi.fn(async () => ({
       jpegBlob: new Blob(['memory-only-jpeg'], { type: 'image/jpeg' }),
       thumbnailBlob: new Blob(['memory-only-thumb'], { type: 'image/jpeg' }),
@@ -670,7 +685,6 @@ describe('CapturePipeline integration', () => {
       now: () => fixedDate,
       reverseGeocode,
       isOnline: () => true,
-      getApiKey: () => 'test-public-key',
       renderPhoto,
       generateId: () => 'photo-no-db',
       forceFallbackLease: true,

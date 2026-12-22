@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { evaluatePosition } from '../../capture/position';
+import { captureTimestamp } from '../../capture/time';
+import { useAddressPreview } from '../../capture/address-preview';
 import type { CapturePipeline } from '../../capture/pipeline';
 import { CAPTURE_CONFIG } from '../../config/constants';
 import {
@@ -34,7 +36,9 @@ export interface CameraScreenProps {
   env: EnvironmentInfo;
   addressEnabled: boolean;
   addressSaveError?: string | null;
-  isGeoapifyReady: boolean;
+  isDaDataReady: boolean;
+  previewEnabled?: boolean;
+  onTogglePreview?: (enabled: boolean) => void;
   onboardingDismissed: boolean;
   swState: SwUpdateState;
   onToggleAddress: (enabled: boolean) => void;
@@ -59,6 +63,17 @@ const INITIAL_GEO_STATE: LiveGeoState = {
   position: null,
   ageMs: null,
 };
+
+// Не включать геоданные заново при возвращении из галереи или настроек.
+const SESSION_GEO_DISABLED = 'geoproof:geo-disabled';
+
+function isSessionGeoEnabled(): boolean {
+  try {
+    return sessionStorage.getItem(SESSION_GEO_DISABLED) !== '1';
+  } catch {
+    return true;
+  }
+}
 
 function computeLiveGeoFromSnapshot(
   position: GeoPositionSnapshot | null,
@@ -183,7 +198,9 @@ export function CameraScreen({
   env,
   addressEnabled,
   addressSaveError = null,
-  isGeoapifyReady,
+  isDaDataReady,
+  previewEnabled = false,
+  onTogglePreview,
   onboardingDismissed,
   swState,
   onToggleAddress,
@@ -199,6 +216,15 @@ export function CameraScreen({
   const [videoReady, setVideoReady] = useState(false);
   const [orientationPaused, setOrientationPaused] = useState(false);
   const [liveGeo, setLiveGeo] = useState<LiveGeoState>(INITIAL_GEO_STATE);
+  const [stampTime, setStampTime] = useState(() => captureTimestamp().formattedStampTime);
+  const [geoEnabled, setGeoEnabled] = useState(isSessionGeoEnabled);
+  const geoEnabledRef = useRef(geoEnabled);
+  const watchGeneration = useRef(0);
+  const livePosition = geoEnabled && (liveGeo.status === 'ready' || liveGeo.status === 'low-accuracy')
+    ? liveGeo.position
+    : null;
+  const showAddress = geoEnabled && addressEnabled && previewEnabled && isDaDataReady;
+  const preview = useAddressPreview(showAddress, livePosition, pipeline);
   const [isSubmittingCapture, setIsSubmittingCapture] = useState(false);
   const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
   const [flashVisible, setFlashVisible] = useState(false);
@@ -251,6 +277,7 @@ export function CameraScreen({
   }, []);
 
   const stopGeolocation = useCallback(() => {
+    watchGeneration.current += 1;
     if (watchIdRef.current !== null) {
       stopPositionWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -259,10 +286,15 @@ export function CameraScreen({
   }, []);
 
   const startGeolocation = useCallback((expectedSessionId: number) => {
-    if (watchIdRef.current !== null) {
-      stopPositionWatch(watchIdRef.current);
-      watchIdRef.current = null;
+    stopGeolocation();
+    if (!geoEnabledRef.current) {
+      return;
     }
+    const generation = watchGeneration.current;
+    const isCurrent = () =>
+      !unmountedRef.current &&
+      sessionIdRef.current === expectedSessionId &&
+      watchGeneration.current === generation;
 
     setLiveGeo({
       status: 'searching',
@@ -272,7 +304,7 @@ export function CameraScreen({
 
     const id = startPositionWatch(
       (snapshot: GeoPositionSnapshot) => {
-        if (unmountedRef.current || sessionIdRef.current !== expectedSessionId) {
+        if (!isCurrent()) {
           return;
         }
         setLiveGeo((prev) =>
@@ -280,7 +312,7 @@ export function CameraScreen({
         );
       },
       (errStatus: GeolocationWatchErrorStatus, code?: number) => {
-        if (unmountedRef.current || sessionIdRef.current !== expectedSessionId) {
+        if (!isCurrent()) {
           return;
         }
         setLiveGeo({
@@ -292,12 +324,31 @@ export function CameraScreen({
       },
     );
 
-    if (sessionIdRef.current === expectedSessionId && !unmountedRef.current) {
+    if (isCurrent()) {
       watchIdRef.current = id;
     } else if (id !== null) {
       stopPositionWatch(id);
     }
-  }, []);
+  }, [stopGeolocation]);
+
+  const toggleGeolocation = (enabled: boolean) => {
+    geoEnabledRef.current = enabled;
+    setGeoEnabled(enabled);
+    if (enabled && streamRef.current) {
+      startGeolocation(sessionIdRef.current);
+    } else {
+      stopGeolocation();
+    }
+    try {
+      if (enabled) {
+        sessionStorage.removeItem(SESSION_GEO_DISABLED);
+      } else {
+        sessionStorage.setItem(SESSION_GEO_DISABLED, '1');
+      }
+    } catch {
+      // При недоступном хранилище выбор действует до закрытия экрана камеры.
+    }
+  };
 
   const stopCameraAndGeo = useCallback(
     (options?: { keepError?: boolean; resetStatusToIdle?: boolean }) => {
@@ -412,6 +463,7 @@ export function CameraScreen({
 
     stopCameraAndGeo();
     const mySessionId = sessionIdRef.current;
+    setStampTime(captureTimestamp().formattedStampTime);
     setCameraStatus('starting');
     setCameraError(null);
 
@@ -561,12 +613,13 @@ export function CameraScreen({
     };
   }, [onboardingDismissed, env.isSecureContext, startCamera, stopCameraAndGeo]);
 
-  // Обновление возраста позиции каждую секунду даже без новых событий watchPosition.
+  // Часы видоискателя и возраст позиции. Снимок получает своё время точно при спуске.
   useEffect(() => {
     if (!onboardingDismissed) {
       return;
     }
     const timer = setInterval(() => {
+      setStampTime(captureTimestamp().formattedStampTime);
       setLiveGeo((prev) => {
         if (!prev.position) {
           return prev;
@@ -776,7 +829,7 @@ export function CameraScreen({
     !isSubmittingCapture;
 
   const executeCapture = useCallback(
-    async (forceNoCoords: boolean) => {
+    async () => {
       if (captureClickGuardRef.current) {
         showCaptureFeedback(
           'Кадр не принят: идёт обработка предыдущего снимка',
@@ -805,8 +858,12 @@ export function CameraScreen({
       try {
         const outcome = await pipeline.captureFromVideo(
           video,
-          forceNoCoords ? null : liveGeo.position,
-          forceNoCoords ? { forceNoCoords: true } : undefined,
+          geoEnabled ? liveGeo.position : null,
+          !geoEnabled
+            ? { forceNoCoords: true }
+            : showAddress
+              ? { previewAddress: preview.address }
+              : undefined,
         );
         if (outcome === 'accepted') {
           showCaptureFeedback(null);
@@ -829,10 +886,13 @@ export function CameraScreen({
     },
     [
       cameraStatus,
+      geoEnabled,
       liveGeo.position,
       orientationPaused,
       pipeline,
       pipelineState.isUpdateInProgress,
+      preview.address,
+      showAddress,
       showCaptureFeedback,
       swState.isUpdating,
       triggerShutterFlash,
@@ -937,14 +997,14 @@ export function CameraScreen({
                 <span className={styles.iconTile}><Icon name="location" size={19} /></span>
                 <div>
                   <strong>Геопозиция</strong>
-                  Только пока открыта камера. «Снять без геоданных» сохранит кадр без координат и адреса.
+                  Только пока открыта камера. Выключите «Геоданные», чтобы снимать без координат и адреса.
                 </div>
               </li>
               <li>
                 <span className={styles.iconTile}><Icon name="lock" size={20} /></span>
                 <div>
                   <strong>Снимки на устройстве</strong>
-                  Фото остаются в GeoProof. Для экспорта нажмите «Поделиться / Сохранить».
+                  Фото остаются в GeoProof. Для отправки откройте снимок и нажмите «Поделиться».
                 </div>
               </li>
             </ul>
@@ -984,7 +1044,7 @@ export function CameraScreen({
           <section className={styles.card} aria-label="Настройка определения адреса">
             <label
               className={`${styles.switchRow} ${
-                !isGeoapifyReady ? styles.switchRowDisabled : ''
+                !isDaDataReady ? styles.switchRowDisabled : ''
               }`}
             >
               <span>Определять адрес</span>
@@ -992,21 +1052,39 @@ export function CameraScreen({
                 type="checkbox"
                 role="switch"
                 data-switch=""
-                checked={addressEnabled && isGeoapifyReady}
-                disabled={!isGeoapifyReady}
-                aria-checked={addressEnabled && isGeoapifyReady}
+                checked={addressEnabled && isDaDataReady}
+                disabled={!isDaDataReady}
+                aria-checked={addressEnabled && isDaDataReady}
                 onChange={(event) => onToggleAddress(event.target.checked)}
               />
             </label>
-            {isGeoapifyReady ? (
+            {isDaDataReady ? (
               <p className={styles.switchHint}>
-                Если включить, Geoapify получит координаты и IP-адрес для поиска адреса.
-                Фотография останется на устройстве.
+                После спуска сервер GeoProof передаст координаты в DaData для поиска адреса в России.
+                Сервер видит ваш IP-адрес. Фото остаётся на устройстве.
               </p>
             ) : (
               <p className={styles.switchHint}>
-                В этой сборке не настроен ключ Geoapify. Локальные координаты и точность продолжают работать.
+                Сервис DaData недоступен. Координаты и точность работают без него.
               </p>
+            )}
+            {isDaDataReady && addressEnabled && onTogglePreview && (
+              <>
+                <label className={styles.switchRow}>
+                  <span>Адрес до съёмки</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    data-switch=""
+                    checked={previewEnabled}
+                    onChange={(event) => onTogglePreview(event.target.checked)}
+                  />
+                </label>
+                <p className={styles.switchHint}>
+                  Пока камера открыта, координаты поступают на сервер GeoProof и в DaData
+                  ещё до спуска. При перемещении адрес обновляется.
+                </p>
+              </>
             )}
             {addressSaveError && (
               <div className={styles.warningCard} role="alert">
@@ -1039,9 +1117,8 @@ export function CameraScreen({
           ? styles.statusBadgeError
           : '';
 
-  const canRetryGeolocation =
-    liveGeo.status !== 'ready' &&
-    liveGeo.status !== 'low-accuracy';
+  const canRetryGeolocation = geoEnabled && !livePosition &&
+    liveGeo.status !== 'searching' && liveGeo.status !== 'idle';
 
   const queueFull = pipelineState.queueCount >= pipelineState.maxQueueSize;
   const hasFailure = pipelineState.failure !== null;
@@ -1086,35 +1163,57 @@ export function CameraScreen({
 
         {flashVisible && <div className={styles.shutterFlash} aria-hidden="true" />}
 
-        {/* Верхняя панель контрастных статусов */}
+        {/* Часы и координаты без aria-live, чтобы не озвучивать каждую секунду. */}
         <div className={styles.topOverlay}>
-          <div className={styles.statusRow}>
-            {/* Статус геолокации без aria-live, чтобы диктор не озвучивал каждый тик GPS */}
-            <div className={`${styles.statusBadge} ${geoBadgeToneClass}`}>
-              <Icon name={geoView.icon} size={16} />
-              <span>{geoView.label}</span>
+          <section className={styles.liveStamp} aria-label="Данные съёмки">
+            <div className={styles.stampText}>
+              <span className={styles.stampTime}>{stampTime}</span>
+              {showAddress && livePosition && (
+                <span className={styles.stampAddress}>
+                  {preview.address
+                    ? `≈ ${preview.address.displayText}`
+                    : preview.status === 'unavailable'
+                      ? 'Адрес недоступен'
+                      : 'Ищем адрес…'}
+                </span>
+              )}
+              {livePosition && (
+                <div className={styles.stampCoords}>
+                  <span>Широта {livePosition.latitude.toFixed(6)}</span>
+                  <span>Долгота {livePosition.longitude.toFixed(6)}</span>
+                </div>
+              )}
+              {geoEnabled && (
+                <div className={`${styles.accuracy} ${geoBadgeToneClass}`}>
+                  <Icon name={geoView.icon} size={14} />
+                  <span>{geoView.label}</span>
+                </div>
+              )}
             </div>
+            <label className={styles.geoSwitch}>
+              <input
+                type="checkbox"
+                role="switch"
+                data-switch=""
+                checked={geoEnabled}
+                disabled={isModalOpen}
+                onChange={(event) => toggleGeolocation(event.target.checked)}
+              />
+              Геоданные
+            </label>
+          </section>
+        </div>
 
-            {cameraStatus === 'ready' && !orientationPaused && !isModalOpen && (
-              <>
-                <button
-                  type="button"
-                  className={styles.compactActionButton}
-                  disabled={!canCapture}
-                  onClick={() => void executeCapture(true)}
-                >
-                  Снять без геоданных
-                </button>
-                {canRetryGeolocation && (
-                  <button
-                    type="button"
-                    className={styles.compactActionButton}
-                    onClick={handleRetryGeolocation}
-                  >
-                    Повторить
-                  </button>
-                )}
-              </>
+        <div className={styles.notices}>
+          <div className={styles.statusRow}>
+            {canRetryGeolocation && cameraStatus === 'ready' && !isModalOpen && (
+              <button
+                type="button"
+                className={styles.compactActionButton}
+                onClick={handleRetryGeolocation}
+              >
+                Повторить поиск
+              </button>
             )}
 
             {!env.isOnline && (
@@ -1327,7 +1426,7 @@ export function CameraScreen({
           className={styles.shutterButton}
           aria-label="Сделать снимок"
           disabled={!canCapture}
-          onClick={() => void executeCapture(false)}
+          onClick={() => void executeCapture()}
         >
           <span className={styles.shutterInner} aria-hidden="true" />
         </button>
@@ -1344,35 +1443,31 @@ export function CameraScreen({
 
       {/* Модальный диалог подтверждения (низкая точность или нет свежей позиции) */}
       {pending && (
-        <div className={styles.modalBackdrop}>
+        <div className={styles.sheetBackdrop}>
+          {pending.previewUrl && (
+            <img
+              src={pending.previewUrl}
+              alt="Замороженный кадр перед подтверждением"
+              className={styles.previewFrame}
+            />
+          )}
           <div
-            className={styles.modalDialog}
+            className={styles.choiceSheet}
             role="dialog"
             aria-modal="true"
             aria-labelledby="geoproof-confirm-title"
           >
-            {pending.previewUrl && (
-              <img
-                src={pending.previewUrl}
-                alt="Замороженный кадр перед подтверждением"
-                className={styles.previewFrame}
-              />
-            )}
-
             {pending.reason === 'low-accuracy' ? (
               <>
                 <h2 id="geoproof-confirm-title" className={styles.modalTitle}>
                   Низкая точность координат
                 </h2>
                 <p className={styles.modalText}>
-                  {`Текущая погрешность составляет ±${Math.round(
-                    pending.evaluation.position?.accuracy ?? 0,
-                  )} м (порог ${CAPTURE_CONFIG.MAX_GOOD_ACCURACY_M} м). Без геоданных на фото останутся дата и время, но не будет координат и адреса.`}
+                  Погрешность больше {CAPTURE_CONFIG.MAX_GOOD_ACCURACY_M} м.
                 </p>
-                <div className={styles.modalActions}>
+                <div className={styles.sheetActions}>
                   <button
                     type="button"
-                    className={styles.primaryButton}
                     onClick={() =>
                       void pipeline.confirmPendingCapture('accept-low-accuracy')
                     }
@@ -1383,14 +1478,12 @@ export function CameraScreen({
                   </button>
                   <button
                     type="button"
-                    className={styles.secondaryButton}
                     onClick={() => void pipeline.confirmPendingCapture('without-coords')}
                   >
                     Сохранить без геоданных
                   </button>
                   <button
                     type="button"
-                    className={styles.secondaryButton}
                     onClick={() => pipeline.cancelPendingCapture()}
                   >
                     Подождать
@@ -1403,13 +1496,11 @@ export function CameraScreen({
                   Свежие координаты недоступны
                 </h2>
                 <p className={styles.modalText}>
-                  {getNoPositionReasonText(pending.evaluation.status)} При съёмке без
-                  координат на штампе будет указано «Геопозиция недоступна».
+                  {getNoPositionReasonText(pending.evaluation.status)}
                 </p>
-                <div className={styles.modalActions}>
+                <div className={styles.sheetActions}>
                   <button
                     type="button"
-                    className={styles.primaryButton}
                     onClick={() =>
                       void pipeline.confirmPendingCapture('without-coords')
                     }
@@ -1418,13 +1509,15 @@ export function CameraScreen({
                   </button>
                   <button
                     type="button"
-                    className={styles.secondaryButton}
                     onClick={() => {
                       pipeline.cancelPendingCapture();
                       handleRetryGeolocation();
                     }}
                   >
                     Повторить определение
+                  </button>
+                  <button type="button" onClick={() => pipeline.cancelPendingCapture()}>
+                    Отмена
                   </button>
                 </div>
               </>

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CapturePipeline } from '../capture/pipeline';
 import { CameraScreen } from '../features/camera/CameraScreen';
 import { GalleryScreen } from '../features/gallery/GalleryScreen';
 import { SettingsScreen } from '../features/settings/SettingsScreen';
 import { detectEnvironment } from '../platform/environment';
-import { isGeoapifyConfigured } from '../platform/geoapify';
+import { isDaDataConfigured } from '../platform/dadata';
+import { flushSync } from 'react-dom';
+import { PIN_KEY } from '../storage/pin';
+import { PinScreen } from './PinScreen';
 import { requestPersistentStorage } from '../platform/storage-info';
 import { SwUpdateController } from '../pwa/updater';
 import {
@@ -46,7 +49,10 @@ const NAV_ITEMS: ReadonlyArray<{ id: ScreenId; label: string }> = [
 ];
 
 export function App() {
-  const isGeoapifyReady = useMemo(() => isGeoapifyConfigured(), []);
+  const [isDaDataReady, setDaDataReady] = useState(false);
+  const [lockVersion, setLockVersion] = useState(0);
+  const [lock, setLock] = useState<'locked' | 'open' | 'change'>('locked');
+  const [previewEnabled, setPreviewEnabled] = useState(false);
 
   const [runtime, setRuntime] = useState<AppRuntime | null>(null);
   const runtimeRef = useRef<AppRuntime | null>(null);
@@ -63,6 +69,50 @@ export function App() {
   const [manualIosSave, setManualIosSave] = useState<ManualIosSavePayload | null>(
     null,
   );
+
+  const lockNow = useCallback(() => {
+    setManualIosSave(null);
+    setInitialSelectedPhotoId(null);
+    setPreviewEnabled(false);
+    setLockVersion(version => version + 1);
+    setLock('locked');
+  }, []);
+
+  useEffect(() => {
+    // При возврате из замороженной вкладки проверяем время до запуска датчиков.
+    let hiddenAt: number | null = null;
+    let timer: ReturnType<typeof setTimeout>;
+    const hide = () => {
+      if (hiddenAt !== null) return;
+      hiddenAt = Date.now();
+      timer = setTimeout(lockNow, 300_000);
+    };
+    const show = () => {
+      if (document.hidden || hiddenAt === null) return;
+      clearTimeout(timer);
+      if (Date.now() - hiddenAt >= 300_000) flushSync(lockNow);
+      hiddenAt = null;
+    };
+    const visibility = () => document.hidden ? hide() : show();
+    const storage = (e: StorageEvent) => {
+      if (e.key === PIN_KEY || e.key === null) lockNow();
+    };
+    window.addEventListener('pagehide', hide, true);
+    window.addEventListener('pageshow', show, true);
+    window.addEventListener('storage', storage);
+    document.addEventListener('visibilitychange', visibility, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', hide, true);
+      window.removeEventListener('pageshow', show, true);
+      window.removeEventListener('storage', storage);
+      document.removeEventListener('visibilitychange', visibility, true);
+    };
+  }, [lockNow]);
+
+  useEffect(() => {
+    if (!addressEnabled) setPreviewEnabled(false);
+  }, [addressEnabled]);
 
   const lastRequestedAddressRef = useRef(false);
 
@@ -87,6 +137,8 @@ export function App() {
     let disposed = false;
     let closeDbWhenIdle = false;
 
+    let serviceReady = false;
+    let serviceCheck: Promise<void> | null = null;
     const sync = new CrossTabSync();
     const consentSession = new ConsentSessionManager();
     let pipelineRefLocal: CapturePipeline | null = null;
@@ -117,7 +169,7 @@ export function App() {
       db,
       sync,
       verifyAddressConsent: () =>
-        consentSession.verifyForGeocode(db, isGeoapifyReady),
+        consentSession.verifyForGeocode(db, serviceReady),
       onConsentRevoked: () => {
         if (disposed) {
           return;
@@ -144,7 +196,7 @@ export function App() {
     const syncEffectiveConsent = async (): Promise<void> => {
       const result = await consentSession.syncAndHealConsent(
         db,
-        isGeoapifyReady,
+        serviceReady,
         { dbUnavailable: pipeline.getState().dbUnavailable },
       );
       if (disposed || result.superseded) {
@@ -208,8 +260,8 @@ export function App() {
       if (disposed || event.tabId === getTabId()) {
         return;
       }
-      if (event.type === 'consent-changed') {
-        if (!event.addressEnabled || !isGeoapifyReady) {
+      if (event.type === 'dadata-consent-changed') {
+        if (!event.addressEnabled || !serviceReady) {
           consentSession.markExternalRevocation();
           lastRequestedAddressRef.current = false;
           setAddressEnabled(false);
@@ -250,9 +302,24 @@ export function App() {
       void syncEffectiveConsent();
     };
 
+    // Не пересоздаём конвейер и не теряем очередь, если устройство вышло в сеть.
+    const checkService = () => {
+      serviceCheck ??= isDaDataConfigured().then(enabled => {
+        if (disposed) return;
+        serviceReady = enabled;
+        setDaDataReady(enabled);
+      }).finally(() => { serviceCheck = null; });
+      return serviceCheck;
+    };
+
     const handleOnlineStatus = (): void => {
       if (disposed) {
         return;
+      }
+      if (navigator.onLine && !serviceReady) {
+        void checkService().then(() => {
+          if (!disposed && serviceReady) void syncEffectiveConsent();
+        });
       }
       setEnv((prev) => ({
         ...prev,
@@ -279,7 +346,7 @@ export function App() {
 
     void (async () => {
       try {
-        await db.open();
+        await Promise.all([db.open(), checkService()]);
         if (disposed) {
           return;
         }
@@ -330,11 +397,11 @@ export function App() {
         runtimeRef.current = null;
       }
     };
-  }, [isGeoapifyReady]);
+  }, []);
 
   const handleToggleAddress = useCallback(
     (enabled: boolean) => {
-      const target = isGeoapifyReady ? enabled : false;
+      const target = isDaDataReady ? enabled : false;
       lastRequestedAddressRef.current = target;
       const current = runtimeRef.current;
 
@@ -345,7 +412,7 @@ export function App() {
         if (current) {
           current.pipeline.setAddressEnabled(false, true);
           void current.consentSession
-            .revokeConsent(current.db, isGeoapifyReady, {
+            .revokeConsent(current.db, isDaDataReady, {
               dbUnavailable: current.pipeline.getState().dbUnavailable,
             })
             .then((result) => {
@@ -366,7 +433,7 @@ export function App() {
       }
 
       void current.consentSession
-        .enableConsent(current.db, isGeoapifyReady, {
+        .enableConsent(current.db, isDaDataReady, {
           dbUnavailable: current.pipeline.getState().dbUnavailable,
         })
         .then((result) => {
@@ -386,7 +453,7 @@ export function App() {
           }
         });
     },
-    [isGeoapifyReady],
+    [isDaDataReady],
   );
 
   const handleRetrySaveAddress = useCallback(() => {
@@ -456,6 +523,14 @@ export function App() {
     setGalleryRevision((rev) => rev + 1);
   }, []);
 
+  const handlePhotosDeleted = useCallback(async () => {
+    const current = runtimeRef.current;
+    if (!current) return;
+    await current.pipeline.refreshLastSavedPhoto();
+    current.sync.post({ type: 'gallery-updated', tabId: getTabId() });
+    setGalleryRevision(rev => rev + 1);
+  }, []);
+
   const handleOpenManualIosSave = useCallback((blob: Blob, fileName: string) => {
     setManualIosSave({ blob, fileName });
   }, []);
@@ -471,6 +546,13 @@ export function App() {
   const handleNavigateToCamera = useCallback(() => {
     setScreen('camera');
   }, []);
+
+  if (lock !== 'open') {
+    return <PinScreen key={lock + lockVersion}
+      onUnlock={() => setLock('open')}
+      onCancel={lock === 'change' ? () => setLock('open') : undefined}
+    />;
+  }
 
   const showDbUnavailableBanner = Boolean(pipelineState?.dbUnavailable);
   const showDbVersionChangedBanner = Boolean(pipelineState?.dbVersionChanged);
@@ -619,8 +701,10 @@ export function App() {
               pipelineState={pipelineState}
               env={env}
               addressEnabled={addressEnabled}
+              previewEnabled={previewEnabled}
+              onTogglePreview={setPreviewEnabled}
               addressSaveError={addressSaveError}
-              isGeoapifyReady={isGeoapifyReady}
+              isDaDataReady={isDaDataReady}
               onboardingDismissed={onboardingDismissed}
               swState={swState}
               onToggleAddress={handleToggleAddress}
@@ -640,17 +724,22 @@ export function App() {
               galleryRevision={galleryRevision}
               onClearInitialPhoto={handleClearInitialPhoto}
               onPhotoDeleted={handlePhotoDeleted}
+              onPhotosDeleted={handlePhotosDeleted}
               onOpenManualIosSave={handleOpenManualIosSave}
               onNavigateToCamera={handleNavigateToCamera}
             />
           ) : (
             <SettingsScreen
+              onLock={lockNow}
+              onChangePin={() => setLock('change')}
               db={runtime.db}
               env={env}
               dbUnavailable={pipelineState.dbUnavailable}
               addressEnabled={addressEnabled}
+              previewEnabled={previewEnabled}
+              onTogglePreview={setPreviewEnabled}
               addressSaveError={addressSaveError}
-              isGeoapifyReady={isGeoapifyReady}
+              isDaDataReady={isDaDataReady}
               swState={swState}
               galleryRevision={galleryRevision}
               onToggleAddress={handleToggleAddress}

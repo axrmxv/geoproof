@@ -110,6 +110,7 @@ function createMockPipeline() {
     isBusy: vi.fn(() => false),
     setUpdateInProgress: vi.fn(),
     setAddressEnabled: vi.fn(),
+    verifyConsentBeforeGeocode: vi.fn().mockResolvedValue(true),
     setDbStatus: vi.fn(),
     refreshLastSavedPhoto: vi.fn().mockResolvedValue(undefined),
     recoverDrafts: vi.fn().mockResolvedValue(undefined),
@@ -187,6 +188,8 @@ describe('CameraScreen', () => {
 
   afterEach(() => {
     cleanup();
+    sessionStorage.removeItem('geoproof:geo-disabled');
+    vi.useRealTimers();
     setDocumentVisibility('visible');
     vi.restoreAllMocks();
   });
@@ -200,7 +203,7 @@ describe('CameraScreen', () => {
       pipelineState: createBasePipelineState(),
       env: createBaseEnv(),
       addressEnabled: false,
-      isGeoapifyReady: true,
+      isDaDataReady: true,
       onboardingDismissed: true,
       swState: createBaseSwState(),
       onToggleAddress: vi.fn(),
@@ -220,7 +223,7 @@ describe('CameraScreen', () => {
       const { props } = renderCameraScreen({
         onboardingDismissed: false,
         addressEnabled: false,
-        isGeoapifyReady: true,
+        isDaDataReady: true,
         env: createBaseEnv({ isStandalone: false }),
       });
 
@@ -230,7 +233,7 @@ describe('CameraScreen', () => {
       const addrSwitch = screen.getByRole('switch', { name: 'Определять адрес' });
       expect(addrSwitch).not.toBeChecked();
       expect(addrSwitch).not.toBeDisabled();
-      expect(screen.getByText(/Geoapify/i)).toBeInTheDocument();
+      expect(screen.getByText(/DaData/i)).toBeInTheDocument();
       expect(screen.getByText(/Установите на главный экран/i)).toBeInTheDocument();
       expect(screen.getByText(/7 дней без использования/i)).toBeInTheDocument();
 
@@ -239,19 +242,32 @@ describe('CameraScreen', () => {
       expect(getUserMediaMock).not.toHaveBeenCalled();
     });
 
-    it('отключает переключатель адреса с понятной причиной при отсутствии ключа Geoapify', () => {
+    it('предпросмотр до спуска требует отдельного согласия после включения адреса', () => {
+      const onTogglePreview = vi.fn();
+      const { rerender, props } = renderCameraScreen({
+        onboardingDismissed: false,
+        onTogglePreview,
+      });
+      expect(screen.queryByRole('switch', { name: 'Адрес до съёмки' })).toBeNull();
+      rerender(<CameraScreen {...props} addressEnabled />);
+      const preview = screen.getByRole('switch', { name: 'Адрес до съёмки' });
+      expect(preview).not.toBeChecked();
+      fireEvent.click(preview);
+      expect(onTogglePreview).toHaveBeenCalledWith(true);
+    });
+
+    it('отключает переключатель адреса с пояснением при недоступности DaData', () => {
       renderCameraScreen({
         onboardingDismissed: false,
         addressEnabled: false,
-        isGeoapifyReady: false,
+        isDaDataReady: false,
       });
 
       const addrSwitch = screen.getByRole('switch', { name: 'Определять адрес' });
       expect(addrSwitch).toBeDisabled();
       expect(addrSwitch).not.toBeChecked();
-      expect(screen.getByText(/не настроен ключ Geoapify/i)).toBeInTheDocument();
       expect(
-        screen.getByText(/Локальные координаты и точность продолжают работать/i),
+        screen.getByText('Сервис DaData недоступен. Координаты и точность работают без него.'),
       ).toBeInTheDocument();
     });
 
@@ -281,6 +297,78 @@ describe('CameraScreen', () => {
       expect(
         screen.getByText(/Откройте ссылку GeoProof в Chrome или Safari/i),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('Предпросмотр штампа и переключатель геоданных', () => {
+    it('обновляет время, скрывает устаревшие координаты и не отправляет их без согласия на предпросмотр', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 11, 21, 23, 59, 59));
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const request = vi.spyOn(globalThis, 'fetch');
+      await act(async () => { renderCameraScreen({ addressEnabled: true }); });
+      act(() => watchPositionMock.mock.calls[0][0]({
+        coords: { latitude: -30.5, longitude: 0, accuracy: 10 },
+        timestamp: Date.now() - 30_000,
+      }));
+      expect(screen.getByText(/21\.12\.2026 23:59:59 UTC/)).toBeInTheDocument();
+      expect(screen.getByText('Широта -30.500000')).toBeInTheDocument();
+      expect(screen.getByText('Долгота 0.000000')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(screen.getByText(/22\.12\.2026 00:00:00 UTC/)).toBeInTheDocument();
+      expect(screen.queryByText(/Широта/)).toBeNull();
+      expect(screen.getByText('Координаты устарели')).toBeInTheDocument();
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('останавливает наблюдение, скрывает адрес, передаёт пустую позицию и отбрасывает запоздалый GPS', async () => {
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({ suggestions: [{ data: { city: 'Казань', street: 'Кремлёвская' } }] }),
+      );
+      const { container, pipeline } = renderCameraScreen({ addressEnabled: true, previewEnabled: true });
+      await waitFor(() => expect(watchPositionMock).toHaveBeenCalledTimes(1));
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+      fireEvent(video, new Event('loadeddata'));
+      const toggle = screen.getByRole('switch', { name: 'Геоданные' });
+      const shutter = screen.getByRole('button', { name: 'Сделать снимок' });
+      expect(toggle).toBeChecked();
+      const oldWatch = watchPositionMock.mock.calls[0][0];
+      const snapshot = {
+        coords: { latitude: 55.8, longitude: 49.1, accuracy: 8 },
+        timestamp: Date.now(),
+      };
+      act(() => oldWatch(snapshot));
+      await screen.findByText('≈ Казань, Кремлёвская');
+      await act(async () => { fireEvent.click(shutter); });
+      expect(pipeline.captureFromVideo).toHaveBeenLastCalledWith(
+        video, expect.objectContaining(snapshot.coords),
+        { previewAddress: expect.objectContaining({ displayText: 'Казань, Кремлёвская' }) },
+      );
+      fireEvent.click(toggle);
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+      expect(screen.queryByText(/Казань/)).toBeNull();
+      expect(screen.queryByText(/Широта/)).toBeNull();
+      await act(async () => { fireEvent.click(shutter); });
+      expect(pipeline.captureFromVideo).toHaveBeenLastCalledWith(video, null, { forceNoCoords: true });
+      fireEvent.click(toggle);
+      expect(watchPositionMock).toHaveBeenCalledTimes(2);
+      act(() => oldWatch(snapshot));
+      expect(screen.getByText('Ищем координаты')).toBeInTheDocument();
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it('при повторном открытии камеры в той же вкладке не включает выключенный GPS', async () => {
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const { unmount } = renderCameraScreen();
+      await waitFor(() => expect(watchPositionMock).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('switch', { name: 'Геоданные' }));
+      unmount();
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      await act(async () => { renderCameraScreen(); });
+      expect(screen.getByRole('switch', { name: 'Геоданные' })).not.toBeChecked();
+      expect(watchPositionMock).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -683,7 +771,7 @@ describe('CameraScreen', () => {
       renderCameraScreen({
         onboardingDismissed: false,
         addressEnabled: false,
-        isGeoapifyReady: true,
+        isDaDataReady: true,
         addressSaveError:
           'Не удалось сохранить отключение адреса в базе данных.',
         onRetrySaveAddress,

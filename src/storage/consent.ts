@@ -1,7 +1,7 @@
 import type { SettingsRecord } from '../types/geoproof';
 import type { GeoProofDB } from './db';
 
-export const ADDRESS_CONSENT_STORAGE_KEY = 'geoproof:address-consent-v1';
+export const ADDRESS_CONSENT_STORAGE_KEY = 'geoproof:dadata-consent-v1';
 
 export const CONSENT_REVOCATION_MEMORY_ONLY_WARNING =
   'Отключение адреса действует в текущей сессии, но не сохранилось ни в базе данных, ни в локальном хранилище. При закрытии или перезагрузке приложения старое разрешение может вернуться — освободите место и повторите сохранение.';
@@ -117,6 +117,8 @@ export function writeLocalConsentMarker(marker: LocalConsentMarker): boolean {
     return false;
   }
   try {
+    // Не переиздаём один и тот же запрет между вкладками при отказе БД.
+    if (marker.forceDisabled && readLocalConsentMarker()?.forceDisabled) return true;
     storage.setItem(ADDRESS_CONSENT_STORAGE_KEY, JSON.stringify(marker));
     return true;
   } catch {
@@ -127,9 +129,9 @@ export function writeLocalConsentMarker(marker: LocalConsentMarker): boolean {
 
 export async function resolveEffectiveAddressConsent(
   db: GeoProofDB,
-  isGeoapifyReady: boolean,
+  isDaDataReady: boolean,
 ): Promise<EffectiveAddressConsent> {
-  if (!isGeoapifyReady) {
+  if (!isDaDataReady) {
     return {
       addressEnabled: false,
       pendingSync: false,
@@ -152,9 +154,9 @@ export async function resolveEffectiveAddressConsent(
   }
 
   if (marker?.forceDisabled) {
-    if (dbSettings.addressEnabled) {
+    if (dbSettings.daDataEnabled) {
       try {
-        const healed = await db.saveSettings({ addressEnabled: false });
+        const healed = await db.saveSettings({ addressEnabled: false, daDataEnabled: false });
         writeLocalConsentMarker({
           addressEnabled: false,
           updatedAtEpochMs: healed.updatedAtEpochMs,
@@ -193,13 +195,13 @@ export async function resolveEffectiveAddressConsent(
   ) {
     return {
       addressEnabled: false,
-      pendingSync: dbSettings.addressEnabled === true,
+      pendingSync: dbSettings.daDataEnabled === true,
       indeterminate: false,
     };
   }
 
   return {
-    addressEnabled: Boolean(dbSettings.addressEnabled),
+    addressEnabled: Boolean(dbSettings.daDataEnabled),
     pendingSync: false,
     indeterminate: false,
   };
@@ -208,10 +210,10 @@ export async function resolveEffectiveAddressConsent(
 export async function persistAddressConsent(
   db: GeoProofDB,
   enabled: boolean,
-  isGeoapifyReady: boolean,
+  isDaDataReady: boolean,
   options?: { dbUnavailable?: boolean },
 ): Promise<PersistAddressConsentResult> {
-  const target = isGeoapifyReady ? enabled : false;
+  const target = isDaDataReady ? enabled : false;
 
   if (!target) {
     // Отзыв согласия фиксируется немедленно в localStorage (триггерит storage-событие в других вкладках).
@@ -222,7 +224,7 @@ export async function persistAddressConsent(
       forceDisabled: true,
     });
 
-    if (!isGeoapifyReady) {
+    if (!isDaDataReady) {
       return {
         ok: true,
         effectiveEnabled: false,
@@ -245,7 +247,7 @@ export async function persistAddressConsent(
     }
 
     try {
-      const saved = await db.saveSettings({ addressEnabled: false });
+      const saved = await db.saveSettings({ addressEnabled: false, daDataEnabled: false });
       writeLocalConsentMarker({
         addressEnabled: false,
         updatedAtEpochMs: saved.updatedAtEpochMs,
@@ -283,7 +285,7 @@ export async function persistAddressConsent(
   }
 
   try {
-    const saved = await db.saveSettings({ addressEnabled: true });
+    const saved = await db.saveSettings({ addressEnabled: false, daDataEnabled: true });
     writeLocalConsentMarker({
       addressEnabled: true,
       updatedAtEpochMs: saved.updatedAtEpochMs,
@@ -348,14 +350,14 @@ export class ConsentSessionManager {
 
   async revokeConsent(
     db: GeoProofDB,
-    isGeoapifyReady: boolean,
+    isDaDataReady: boolean,
     options?: { dbUnavailable?: boolean },
   ): Promise<ConsentMutationResult> {
     const myOp = ++this.opVersion;
     this.lastExplicitIntent = false;
     this.confirmedEnabledOp = null;
 
-    if (!isGeoapifyReady) {
+    if (!isDaDataReady) {
       this.pendingRevocation = null;
       this.externalRevocationPending = false;
       const result = await persistAddressConsent(db, false, false, options);
@@ -387,11 +389,11 @@ export class ConsentSessionManager {
     };
     this.externalRevocationPending = false;
 
-    const result = await persistAddressConsent(db, false, isGeoapifyReady, options);
+    const result = await persistAddressConsent(db, false, isDaDataReady, options);
 
     if (this.opVersion !== myOp) {
       if (result.persistedInDb && this.confirmedEnabledOp === this.opVersion) {
-        void persistAddressConsent(db, true, isGeoapifyReady, options);
+        void persistAddressConsent(db, true, isDaDataReady, options);
       }
       return {
         superseded: true,
@@ -432,10 +434,10 @@ export class ConsentSessionManager {
 
   async enableConsent(
     db: GeoProofDB,
-    isGeoapifyReady: boolean,
+    isDaDataReady: boolean,
     options?: { dbUnavailable?: boolean },
   ): Promise<ConsentMutationResult> {
-    if (!isGeoapifyReady) {
+    if (!isDaDataReady) {
       return this.revokeConsent(db, false, options);
     }
 
@@ -443,7 +445,7 @@ export class ConsentSessionManager {
     this.lastExplicitIntent = true;
 
     // Не сбрасываем pendingRevocation до подтверждённой записи в БД.
-    const result = await persistAddressConsent(db, true, isGeoapifyReady, options);
+    const result = await persistAddressConsent(db, true, isDaDataReady, options);
 
     if (this.opVersion !== myOp) {
       if (result.persistedInDb && !this.lastExplicitIntent) {
@@ -458,7 +460,7 @@ export class ConsentSessionManager {
         const healed = await persistAddressConsent(
           db,
           false,
-          isGeoapifyReady,
+          isDaDataReady,
           options,
         );
         if (this.opVersion === healOp && !this.lastExplicitIntent) {
@@ -511,12 +513,12 @@ export class ConsentSessionManager {
 
   async syncAndHealConsent(
     db: GeoProofDB,
-    isGeoapifyReady: boolean,
+    isDaDataReady: boolean,
     options?: { dbUnavailable?: boolean },
   ): Promise<ConsentSyncResult> {
     const myOp = this.opVersion;
 
-    if (!isGeoapifyReady) {
+    if (!isDaDataReady) {
       this.pendingRevocation = null;
       this.externalRevocationPending = false;
       return {
@@ -533,13 +535,13 @@ export class ConsentSessionManager {
       const healed = await persistAddressConsent(
         db,
         false,
-        isGeoapifyReady,
+        isDaDataReady,
         options,
       );
 
       if (this.opVersion !== myOp) {
         if (healed.persistedInDb && this.confirmedEnabledOp === this.opVersion) {
-          void persistAddressConsent(db, true, isGeoapifyReady, options);
+          void persistAddressConsent(db, true, isDaDataReady, options);
         }
         return {
           superseded: true,
@@ -593,7 +595,7 @@ export class ConsentSessionManager {
               warningMessage: null,
             };
           }
-          dbAlreadyDisabled = !dbSettings.addressEnabled;
+          dbAlreadyDisabled = !dbSettings.daDataEnabled;
           dbUpdatedAt = dbSettings.updatedAtEpochMs;
         } catch {
           dbAlreadyDisabled = false;
@@ -623,13 +625,13 @@ export class ConsentSessionManager {
       const healed = await persistAddressConsent(
         db,
         false,
-        isGeoapifyReady,
+        isDaDataReady,
         options,
       );
 
       if (this.opVersion !== myOp) {
         if (healed.persistedInDb && this.confirmedEnabledOp === this.opVersion) {
-          void persistAddressConsent(db, true, isGeoapifyReady, options);
+          void persistAddressConsent(db, true, isDaDataReady, options);
         }
         return {
           superseded: true,
@@ -667,7 +669,7 @@ export class ConsentSessionManager {
     }
 
     // 3. Штатная сверка с БД и локальным маркером.
-    const effective = await resolveEffectiveAddressConsent(db, isGeoapifyReady);
+    const effective = await resolveEffectiveAddressConsent(db, isDaDataReady);
     if (this.opVersion !== myOp) {
       return {
         superseded: true,
@@ -699,10 +701,10 @@ export class ConsentSessionManager {
 
   async verifyForGeocode(
     db: GeoProofDB,
-    isGeoapifyReady: boolean,
+    isDaDataReady: boolean,
   ): Promise<boolean> {
     if (
-      !isGeoapifyReady ||
+      !isDaDataReady ||
       this.pendingRevocation !== null ||
       this.externalRevocationPending
     ) {
@@ -710,7 +712,7 @@ export class ConsentSessionManager {
     }
 
     const myOp = this.opVersion;
-    const effective = await resolveEffectiveAddressConsent(db, isGeoapifyReady);
+    const effective = await resolveEffectiveAddressConsent(db, isDaDataReady);
     if (
       this.opVersion !== myOp ||
       this.pendingRevocation !== null ||

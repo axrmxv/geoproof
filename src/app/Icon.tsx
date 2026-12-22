@@ -12,6 +12,8 @@ const symbols = {
   add: <><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 7v10M7 12h10"/></>,
   check: <path d="m5 12 4.5 4.5 9.5-10"/>,
   arrow: <path d="m9 6 6 6-6 6"/>,
+  back: <path d="m15 6-6 6 6 6"/>,
+  close: <path d="m6 6 12 12M6 18 18 6"/>,
   warning: <><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 4h.01"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9h.01"/></>,
 };

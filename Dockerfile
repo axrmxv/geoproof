@@ -9,17 +9,11 @@ RUN npm ci
 
 COPY . .
 
-ARG VITE_GEOAPIFY_API_KEY=""
 ARG VITE_APP_BUILD="docker"
 
-ENV VITE_GEOAPIFY_API_KEY=$VITE_GEOAPIFY_API_KEY
 ENV VITE_APP_BUILD=$VITE_APP_BUILD
 
 RUN npm run build
-
-# Формируем итоговый security-headers.inc в зависимости от наличия ключа Geoapify.
-# Сам ключ не записывается в конфигурацию Nginx и не интерполируется в журналы BuildKit.
-RUN node deploy/generate-headers.mjs
 
 FROM nginx:1.27-alpine
 
@@ -30,7 +24,11 @@ RUN sed -i -E 's|pid[[:space:]]+/(var/)?run/nginx\.pid;|pid /tmp/nginx.pid;|' /e
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY deploy/nginx.conf.template /etc/nginx/conf.d/default.conf
 COPY deploy/mime-manifest.types /etc/nginx/conf.d/mime-manifest.types
-COPY --from=builder /app/deploy-out/security-headers.inc /etc/nginx/conf.d/security-headers.inc
+COPY deploy/security-headers.conf /etc/nginx/conf.d/security-headers.inc
+COPY deploy/40-geocoder.sh /docker-entrypoint.d/40-geocoder.sh
+RUN sed -i 's/\r$//' /docker-entrypoint.d/40-geocoder.sh \
+    && chmod 755 /docker-entrypoint.d/40-geocoder.sh \
+    && /docker-entrypoint.d/40-geocoder.sh
 
 # Проверяем синтаксис конфигурации Nginx ещё на этапе сборки образа.
 RUN nginx -t

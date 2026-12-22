@@ -91,6 +91,8 @@ export interface DecodedJpegAnalysis {
   probeRgb: [number, number, number];
   topLeftCornerRgb: [number, number, number];
   topRightCornerRgb: [number, number, number];
+  bottomLeftCornerRgb: [number, number, number];
+  bottomRightCornerRgb: [number, number, number];
   stampBandDarkRatio: number;
   stampBandBrightPixelCount: number;
 }
@@ -333,15 +335,13 @@ function buildSyntheticDeviceInitScript(options: Required<SyntheticDeviceOptions
       const w = canvas.width;
       const h = canvas.height;
       const rgb = cfg.palette[(Math.max(1, frameIdx) - 1) % cfg.palette.length];
-      const upperHeight = Math.floor(h * 0.72);
+      const bandHeight = Math.floor(h * 0.28);
 
-      // Верхние 72% — уникальный цвет кадра
-      ctx.fillStyle = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
-      ctx.fillRect(0, 0, w, upperHeight);
-
-      // Нижние 28% — светлый фон, чтобы уверенно отличать тёмную подложку штампа и белый текст
+      // Центральная полоса — уникальный цвет кадра, края светлые для обоих вариантов штампа.
       ctx.fillStyle = '#e8eef5';
-      ctx.fillRect(0, upperHeight, w, h - upperHeight);
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+      ctx.fillRect(0, bandHeight, w, h - 2 * bandHeight);
 
       // Контрольные угловые квадраты (проверка отсутствия скрытой обрезки)
       const corner = Math.max(32, Math.floor(Math.min(w, h) * 0.065));
@@ -355,9 +355,9 @@ function buildSyntheticDeviceInitScript(options: Required<SyntheticDeviceOptions
       ctx.fillRect(w - corner, h - corner, corner, corner);
 
       // Крупная контрастная метка FRAME #NN в правой половине кадра
-      // (левая верхняя зона 12%..32% остаётся чистым цветом кадра для точного RGB-сэмпла)
+      // Левая половина центральной полосы остаётся свободной для проверки цвета.
       const badgeX = Math.floor(w * 0.44);
-      const badgeY = Math.floor(h * 0.14);
+      const badgeY = Math.floor(h * 0.38);
       const badgeW = Math.floor(w * 0.48);
       const badgeH = Math.floor(h * 0.24);
       ctx.fillStyle = 'rgba(10, 14, 20, 0.85)';
@@ -622,6 +622,16 @@ export async function installSyntheticDevice(
   await page.addInitScript({
     content: buildSyntheticDeviceInitScript(resolved),
   });
+  // В каждом документе тестовый пользователь проходит обычную блокировку один раз.
+  await page.addInitScript({ content: `(() => {
+    let index = 0;
+    const enter = () => {
+      const pad = document.querySelector('main[aria-label="Блокировка GeoProof"]');
+      if (pad) pad.querySelector('button[aria-label="' + (++index) + '"]').click();
+      if (index < 4) setTimeout(enter, 30);
+    };
+    enter();
+  })()` });
 }
 
 export async function setSyntheticFrame(page: Page, frameIndex: number): Promise<void> {
@@ -648,8 +658,8 @@ export async function setSyntheticFrame(page: Page, frameIndex: number): Promise
         return true;
       }
       ctx.drawImage(video, 0, 0, 64, 36);
-      // Левый верхний чистый цветовой патч (~20% ширины, ~20% высоты)
-      const px = ctx.getImageData(13, 7, 1, 1).data;
+      // Центральная полоса вне штампа и метки.
+      const px = ctx.getImageData(13, 18, 1, 1).data;
       return (
         Math.abs(px[0] - target[0]) <= 45 &&
         Math.abs(px[1] - target[1]) <= 45 &&
@@ -845,10 +855,10 @@ export async function getPhotoSha256Map(
 
 export async function analyzeJpegInBrowser(
   page: Page,
-  source: { photoId: string } | { base64: string },
+  source: ({ photoId: string } | { base64: string }) & { stampPosition?: 'top' | 'bottom' },
 ): Promise<DecodedJpegAnalysis> {
   return page.evaluate(
-    async (arg: { photoId?: string; base64?: string }) => {
+    async (arg: { photoId?: string; base64?: string; stampPosition?: 'top' | 'bottom' }) => {
       const env = globalThis as unknown as BrowserGlobalEnv;
 
       let blob: Blob;
@@ -928,15 +938,17 @@ export async function analyzeJpegInBrowser(
           return [Math.round(r / count), Math.round(g / count), Math.round(b / count)];
         };
 
-        const probeRgb = sampleAvgRgb(Math.floor(width * 0.2), Math.floor(height * 0.2));
+        const probeRgb = sampleAvgRgb(Math.floor(width * 0.2), Math.floor(height * 0.5));
         const topLeftCornerRgb = sampleAvgRgb(16, 16);
         const topRightCornerRgb = sampleAvgRgb(width - 16, 16);
+        const bottomLeftCornerRgb = sampleAvgRgb(16, height - 16);
+        const bottomRightCornerRgb = sampleAvgRgb(width - 16, height - 16);
 
-        // Проверяем нижнюю полосу штампа (подложка тёмная, текст светлый)
-        const bandX = Math.floor(width * 0.02);
-        const bandY = Math.floor(height * 0.88);
+        // Берём полосу в масштабе шрифта, за пределами угловых квадратов.
+        const bandX = Math.floor(width * 0.08);
         const bandW = Math.max(10, Math.floor(width * 0.65));
-        const bandH = Math.max(10, Math.floor(height * 0.1));
+        const bandH = Math.max(10, Math.floor(Math.min(width, height) * 0.08));
+        const bandY = arg.stampPosition === 'bottom' ? height - bandH : 0;
         const bandData = ctx.getImageData(bandX, bandY, bandW, bandH).data;
         const totalPixels = bandData.length / 4;
         let darkCount = 0;
@@ -962,6 +974,8 @@ export async function analyzeJpegInBrowser(
           probeRgb,
           topLeftCornerRgb,
           topRightCornerRgb,
+          bottomLeftCornerRgb,
+          bottomRightCornerRgb,
           stampBandDarkRatio: totalPixels > 0 ? darkCount / totalPixels : 0,
           stampBandBrightPixelCount: brightCount,
         };
@@ -1007,15 +1021,19 @@ export async function seedInterruptedDraft(
       if (!ctx) {
         throw new Error('Cannot create 2D context for synthetic draft');
       }
-      const upperHeight = Math.floor(arg.height * 0.72);
-      ctx.fillStyle = `rgb(${arg.rgb[0]},${arg.rgb[1]},${arg.rgb[2]})`;
-      ctx.fillRect(0, 0, arg.width, upperHeight);
+      const bandHeight = Math.floor(arg.height * 0.28);
       ctx.fillStyle = '#e8eef5';
-      ctx.fillRect(0, upperHeight, arg.width, arg.height - upperHeight);
+      ctx.fillRect(0, 0, arg.width, arg.height);
+      ctx.fillStyle = `rgb(${arg.rgb[0]},${arg.rgb[1]},${arg.rgb[2]})`;
+      ctx.fillRect(0, bandHeight, arg.width, arg.height - 2 * bandHeight);
       ctx.fillStyle = '#ff0000';
       ctx.fillRect(0, 0, 48, 48);
       ctx.fillStyle = '#00ff00';
       ctx.fillRect(arg.width - 48, 0, 48, 48);
+      ctx.fillStyle = '#0000ff';
+      ctx.fillRect(0, arg.height - 48, 48, 48);
+      ctx.fillStyle = '#ffff00';
+      ctx.fillRect(arg.width - 48, arg.height - 48, 48, 48);
 
       const cleanBlob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((b) => {
@@ -1240,7 +1258,7 @@ export async function readIdbSettings(page: Page): Promise<IdbSettingsSnapshot |
         return null;
       }
       return {
-        addressEnabled: Boolean(rec.addressEnabled),
+        addressEnabled: Boolean(rec.daDataEnabled),
         onboardingDismissed: Boolean(rec.onboardingDismissed),
         updatedAtEpochMs: Number(rec.updatedAtEpochMs ?? 0),
       };
@@ -1500,7 +1518,7 @@ function buildRegressionControlsInitScript(): string {
       Storage.prototype.setItem = function patchedStorageSetItem(key, value) {
         if (
           consentLocalStorageQuotaError &&
-          String(key) === 'geoproof:address-consent-v1'
+          String(key) === 'geoproof:dadata-consent-v1'
         ) {
           throw new DOMException('Quota exceeded', 'QuotaExceededError');
         }

@@ -42,13 +42,13 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
   }) => {
     test.setTimeout(90_000);
 
-    const geoapifyRequests: string[] = [];
+    const geocoderRequests: string[] = [];
     const photoUploadRequests: string[] = [];
 
     page.on('request', (req) => {
       const url = req.url();
-      if (url.includes('api.geoapify.com')) {
-        geoapifyRequests.push(url);
+      if (url.includes('/geocoder/address')) {
+        geocoderRequests.push(url);
       }
       if (isPhotoUploadRequest(req)) {
         photoUploadRequests.push(`${req.method()} ${url}`);
@@ -80,6 +80,9 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
     await expect(shutterBtn).toBeVisible();
     await expect(shutterBtn).toBeEnabled();
     await expect(page.getByText(/Точность ±\d+ м/)).toBeVisible();
+    const liveStamp = page.getByRole('region', { name: 'Данные съёмки' });
+    await expect(liveStamp.getByRole('switch', { name: 'Геоданные' })).toBeChecked();
+    await expect(liveStamp).toContainText(/\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2}\s+UTC[+-]\d{2}:\d{2}/);
 
     // 3. Серия из 10 уникальных кадров с разными цветами и координатами
     for (let i = 1; i <= 10; i += 1) {
@@ -92,6 +95,8 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
       });
 
       await expect(page.getByText(`Точность ±${accuracy} м`)).toBeVisible();
+      await expect(liveStamp.getByText(`Широта ${(55.68 + i * 0.001).toFixed(6)}`)).toBeVisible();
+      await expect(liveStamp.getByText(`Долгота ${(37.53 + i * 0.001).toFixed(6)}`)).toBeVisible();
       await expect(shutterBtn).toBeEnabled();
       await shutterBtn.click();
 
@@ -139,18 +144,18 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
       expect(Math.max(analysis.width, analysis.height)).toBeLessThanOrEqual(2560);
       expect(analysis.magicHex.startsWith('ffd8')).toBe(true);
 
-      // Верхняя область соответствует уникальному цвету кадра #(i+1)
+      // Центральная полоса соответствует уникальному цвету кадра #(i+1)
       const expectedRgb = getExpectedFrameColor(i + 1);
       expect(
         isRgbClose(analysis.probeRgb, expectedRgb, 48),
         `Кадр #${i + 1}: ожидался цвет ${expectedRgb.join(',')}, получено ${analysis.probeRgb.join(',')}`,
       ).toBe(true);
 
-      // Контрольные угловые квадраты (верхний левый красный, верхний правый зелёный) — нет обрезки
-      expect(isRgbClose(analysis.topLeftCornerRgb, [255, 0, 0], 60)).toBe(true);
-      expect(isRgbClose(analysis.topRightCornerRgb, [0, 255, 0], 60)).toBe(true);
+      // Контрольные угловые квадраты (нижний левый синий, нижний правый жёлтый) — нет обрезки
+      expect(isRgbClose(analysis.bottomLeftCornerRgb, [0, 0, 255], 60)).toBe(true);
+      expect(isRgbClose(analysis.bottomRightCornerRgb, [255, 255, 0], 60)).toBe(true);
 
-      // В нижней части кадра есть тёмная подложка штампа и светлые пиксели текста
+      // В верхней части кадра есть тёмная подложка штампа и светлые пиксели текста
       expect(analysis.stampBandDarkRatio).toBeGreaterThan(0.35);
       expect(analysis.stampBandBrightPixelCount).toBeGreaterThan(40);
     }
@@ -224,7 +229,7 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
     const cacheEntries = await getCacheStorageEntries(page);
     expect(cacheEntries.length).toBeGreaterThan(0);
     for (const entry of cacheEntries) {
-      expect(entry.url).not.toContain('api.geoapify.com');
+      expect(entry.url).not.toContain('/geocoder/address');
       expect(entry.url).not.toMatch(/^blob:/i);
       expect(entry.url).not.toContain('GeoProof_');
       expect(entry.contentType.toLowerCase()).not.toContain('image/jpeg');
@@ -285,7 +290,7 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
       await context.setOffline(false);
     }
 
-    // Возврат в сеть: проверяем, что старые координаты НЕ отправляются в Geoapify
+    // Возврат в сеть: проверяем, что старые координаты НЕ отправляются в DaData
     await page
       .getByRole('navigation', { name: 'Основная навигация' })
       .getByRole('button', { name: 'Камера' })
@@ -298,8 +303,8 @@ test.describe('Сценарий 1: серия из 10 кадров, штампы
     expect(finalSnapshot.thumbnailIds).toHaveLength(10);
     expect(finalSnapshot.draftIds).toHaveLength(0);
 
-    // Контроль сети: 0 запросов к Geoapify и 0 отправок фотографий
-    expect(geoapifyRequests).toEqual([]);
+    // Контроль сети: 0 запросов к DaData и 0 отправок фотографий
+    expect(geocoderRequests).toEqual([]);
     expect(photoUploadRequests).toEqual([]);
   });
 });

@@ -340,8 +340,8 @@ function buildLayoutCandidate(
     color: '#ffffff',
   });
 
-  // 2. Матрица 4 состояний для строки адреса, геопозиции и источника
-  const hasPosition = input.position !== null;
+  // 2. Явное отключение геоданных исключает также адрес и подпись источника.
+  const hasPosition = !input.omitLocation && input.position !== null;
   let resolvedAddressRendered = false;
 
   if (hasPosition) {
@@ -393,19 +393,21 @@ function buildLayoutCandidate(
   // hasPosition === false -> строка адреса пропускается при любом addressStatus
 
   // 3. Координаты или «Геопозиция недоступна»
-  const positionText =
-    input.position !== null ? formatCoordinates(input.position) : NO_POSITION_LABEL;
-  if (measureText(positionText, positionFont) > maxTextWidth) {
-    fitsWidth = false;
+  if (!input.omitLocation) {
+    const positionText =
+      input.position !== null ? formatCoordinates(input.position) : NO_POSITION_LABEL;
+    if (measureText(positionText, positionFont) > maxTextWidth) {
+      fitsWidth = false;
+    }
+    rawLines.push({
+      kind: 'position',
+      text: positionText,
+      font: positionFont,
+      fontSize: bodyFontSize,
+      lineHeight: bodyLineHeight,
+      color: '#ffffff',
+    });
   }
-  rawLines.push({
-    kind: 'position',
-    text: positionText,
-    font: positionFont,
-    fontSize: bodyFontSize,
-    lineHeight: bodyLineHeight,
-    color: '#ffffff',
-  });
 
   // 4. Компактная подпись источников — строго только при фактически полученном адресе
   if (
@@ -446,7 +448,7 @@ function buildLayoutCandidate(
     rawLines.reduce((sum, line) => sum + line.lineHeight, 0) +
     Math.max(0, rawLines.length - 1) * lineGap;
   const boxHeight = paddingY * 2 + contentHeight;
-  const boxY = Math.max(0, height - boxHeight);
+  const boxY = 0;
 
   const lines: StampLine[] = [];
   let cursorY = boxY + paddingY;
@@ -482,8 +484,7 @@ function buildLayoutCandidate(
 }
 
 /**
- * Рассчитывает адаптивную компоновку штампа в нижней части кадра с помощью measureText.
- * Гарантирует соблюдение матрицы 4 состояний и ограничение высоты подложки (≤ 28% высоты кадра).
+ * Компоновка верхнего штампа с учётом ширины строк и лимита высоты подложки.
  */
 export function computeStampLayout(
   width: number,
@@ -537,9 +538,9 @@ export function computeStampLayout(
   if (fallback.boxHeight > maxBoxHeight) {
     const ratio = maxBoxHeight / fallback.boxHeight;
     const clampedBoxHeight = Math.floor(maxBoxHeight);
-    const clampedBoxY = Math.max(0, height - clampedBoxHeight);
     const clampedPaddingY = Math.max(2, Math.floor(fallback.paddingY * ratio));
-    const clampedLines = fallback.lines.map((line, index) => {
+    let cursor = clampedPaddingY;
+    const clampedLines = fallback.lines.map((line) => {
       const scaledFontSize = Math.max(6, Math.floor(line.fontSize * ratio));
       const scaledLineHeight = Math.max(
         scaledFontSize + 1,
@@ -551,18 +552,19 @@ export function computeStampLayout(
           : line.kind === 'address' || line.kind === 'position'
             ? 500
             : 400;
+      const y = cursor;
+      cursor += scaledLineHeight;
       return {
         ...line,
         fontSize: scaledFontSize,
         lineHeight: scaledLineHeight,
         font: makeFont(weight, scaledFontSize),
-        y: clampedBoxY + clampedPaddingY + index * scaledLineHeight,
+        y,
       };
     });
 
     return {
       ...fallback,
-      boxY: clampedBoxY,
       boxHeight: clampedBoxHeight,
       paddingY: clampedPaddingY,
       lines: clampedLines,
