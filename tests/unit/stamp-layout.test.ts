@@ -84,7 +84,7 @@ describe('stamp-layout module', () => {
         'position',
         'brand',
       ]);
-      expect(layout.lines[1].text).toBe('55.683420, 37.530180  ±18 м');
+      expect(layout.lines[1].text).toBe('Широта 55.683420  Долгота 37.530180  ±18 м');
     });
 
     it('состояние 3: position есть, addressStatus === unavailable — выводит «Адрес недоступен» без атрибуции', () => {
@@ -108,7 +108,7 @@ describe('stamp-layout module', () => {
         'brand',
       ]);
       expect(layout.lines[1].text).toBe('Адрес недоступен');
-      expect(layout.lines[2].text).toBe('55.683420, 37.530180  ±18 м');
+      expect(layout.lines[2].text).toBe('Широта 55.683420  Долгота 37.530180  ±18 м');
       expect(layout.lines.some((line) => line.kind === 'attribution')).toBe(false);
     });
 
@@ -134,7 +134,7 @@ describe('stamp-layout module', () => {
         'brand',
       ]);
       expect(layout.lines[1].text).toBe('≈ Москва, ул. Строителей, 12');
-      expect(layout.lines[2].text).toBe('55.683420, 37.530180  ±18 м');
+      expect(layout.lines[2].text).toBe('Широта 55.683420  Долгота 37.530180  ±18 м');
       expect(layout.lines[3].text).toBe(ATTRIBUTION.BASE_STAMP_TEXT);
       expect(layout.lines[4].text).toBe(APP_NAME);
     });
@@ -178,6 +178,7 @@ describe('stamp-layout module', () => {
             2,
           );
           for (const line of layout.lines) {
+            expect(measureText(line.text, line.font)).toBeLessThanOrEqual(width - 2 * layout.paddingX);
             expect(line.y).toBeGreaterThanOrEqual(layout.boxY);
             expect(line.y + line.lineHeight).toBeLessThanOrEqual(height);
           }

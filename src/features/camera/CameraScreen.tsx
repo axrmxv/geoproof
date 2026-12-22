@@ -900,7 +900,7 @@ export function CameraScreen({
             <img className={styles.logo} src="/favicon.svg" alt="" width="90" height="90" />
             <h1 className={styles.brandTitle}>GeoProof</h1>
             <p className={styles.brandSubtitle}>
-              Фотографии с отметкой времени<br />и координатами места съёмки
+              Дата и время на каждом фото<br />Координаты и адрес по выбору
             </p>
           </header>
 
@@ -937,7 +937,7 @@ export function CameraScreen({
                 <span className={styles.iconTile}><Icon name="location" size={19} /></span>
                 <div>
                   <strong>Геопозиция</strong>
-                  Только пока открыта камера
+                  Только пока открыта камера. «Снять без геоданных» сохранит кадр без координат и адреса.
                 </div>
               </li>
               <li>
@@ -1039,9 +1039,7 @@ export function CameraScreen({
           ? styles.statusBadgeError
           : '';
 
-  const needsNoCoordsShortcut =
-    cameraStatus === 'ready' &&
-    !orientationPaused &&
+  const canRetryGeolocation =
     liveGeo.status !== 'ready' &&
     liveGeo.status !== 'low-accuracy';
 
@@ -1096,6 +1094,28 @@ export function CameraScreen({
               <Icon name={geoView.icon} size={16} />
               <span>{geoView.label}</span>
             </div>
+
+            {cameraStatus === 'ready' && !orientationPaused && !isModalOpen && (
+              <>
+                <button
+                  type="button"
+                  className={styles.compactActionButton}
+                  disabled={!canCapture}
+                  onClick={() => void executeCapture(true)}
+                >
+                  Снять без геоданных
+                </button>
+                {canRetryGeolocation && (
+                  <button
+                    type="button"
+                    className={styles.compactActionButton}
+                    onClick={handleRetryGeolocation}
+                  >
+                    Повторить
+                  </button>
+                )}
+              </>
+            )}
 
             {!env.isOnline && (
               <div
@@ -1172,26 +1192,6 @@ export function CameraScreen({
           {pipelineState.unreadableDraftIds.length > 0 && (
             <div className={styles.bannerNotice} role="status">
               {`Не удалось восстановить повреждённый черновик (${pipelineState.unreadableDraftIds.length}). Остальные снимки работают как обычно.`}
-            </div>
-          )}
-
-          {needsNoCoordsShortcut && (
-            <div className={styles.statusActionBar}>
-              <button
-                type="button"
-                className={styles.compactActionButton}
-                disabled={!canCapture}
-                onClick={() => void executeCapture(true)}
-              >
-                Снять без координат
-              </button>
-              <button
-                type="button"
-                className={styles.compactActionButton}
-                onClick={handleRetryGeolocation}
-              >
-                Повторить
-              </button>
             </div>
           )}
         </div>
@@ -1367,7 +1367,7 @@ export function CameraScreen({
                 <p className={styles.modalText}>
                   {`Текущая погрешность составляет ±${Math.round(
                     pending.evaluation.position?.accuracy ?? 0,
-                  )} м (порог ${CAPTURE_CONFIG.MAX_GOOD_ACCURACY_M} м). Вы можете подождать более точный сигнал или сохранить этот кадр с текущей точностью.`}
+                  )} м (порог ${CAPTURE_CONFIG.MAX_GOOD_ACCURACY_M} м). Без геоданных на фото останутся дата и время, но не будет координат и адреса.`}
                 </p>
                 <div className={styles.modalActions}>
                   <button
@@ -1380,6 +1380,13 @@ export function CameraScreen({
                     {`Продолжить с ±${Math.round(
                       pending.evaluation.position?.accuracy ?? 0,
                     )} м`}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => void pipeline.confirmPendingCapture('without-coords')}
+                  >
+                    Сохранить без геоданных
                   </button>
                   <button
                     type="button"

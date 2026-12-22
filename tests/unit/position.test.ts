@@ -177,17 +177,17 @@ describe('position module', () => {
         formatCoordinates(
           makePosition({ latitude: 55.68342, longitude: 37.53018, accuracy: 18.4 }),
         ),
-      ).toBe('55.683420, 37.530180  ±18 м');
+      ).toBe('Широта 55.683420  Долгота 37.530180  ±18 м');
 
       expect(
         formatCoordinates(makePosition({ latitude: -0, longitude: -0, accuracy: 0 })),
-      ).toBe('0.000000, 0.000000  ±0 м');
+      ).toBe('Широта 0.000000  Долгота 0.000000  ±0 м');
 
       expect(
         formatCoordinates(
           makePosition({ latitude: -33.86882, longitude: -151.209296, accuracy: 12.6 }),
         ),
-      ).toBe('-33.868820, -151.209296  ±13 м');
+      ).toBe('Широта -33.868820  Долгота -151.209296  ±13 м');
     });
   });
 });

@@ -300,8 +300,8 @@ function buildLayoutCandidate(
   const paddingY = Math.max(6, Math.round(shortSide * 0.02 * scaleFactor));
   const maxTextWidth = Math.max(40, width - paddingX * 2);
 
-  const timestampFontSize = Math.max(9, Math.round(shortSide * 0.03 * scaleFactor));
-  const bodyFontSize = Math.max(8, Math.round(shortSide * 0.027 * scaleFactor));
+  const timestampFontSize = Math.max(9, Math.round(shortSide * 0.04 * scaleFactor));
+  const bodyFontSize = Math.max(8, Math.round(shortSide * 0.035 * scaleFactor));
   const metaFontSize = Math.max(7, Math.round(shortSide * 0.02 * scaleFactor));
 
   const timestampLineHeight = Math.max(timestampFontSize + 2, Math.round(timestampFontSize * 1.28));
@@ -309,9 +309,9 @@ function buildLayoutCandidate(
   const metaLineHeight = Math.max(metaFontSize + 2, Math.round(metaFontSize * 1.25));
   const lineGap = Math.max(1, Math.round(shortSide * 0.005 * scaleFactor));
 
-  const timestampFont = makeFont(600, timestampFontSize);
+  const timestampFont = `bold ${timestampFontSize}px Georgia, serif`;
   const addressFont = makeFont(500, bodyFontSize);
-  const positionFont = makeFont(400, bodyFontSize);
+  const positionFont = makeFont(500, bodyFontSize);
   const attributionFont = makeFont(400, metaFontSize);
   const brandFont = makeFont(600, metaFontSize);
 
@@ -404,7 +404,7 @@ function buildLayoutCandidate(
     font: positionFont,
     fontSize: bodyFontSize,
     lineHeight: bodyLineHeight,
-    color: 'rgba(241, 245, 249, 0.94)',
+    color: '#ffffff',
   });
 
   // 4. Компактная подпись источников — строго только при фактически полученном адресе
@@ -548,7 +548,7 @@ export function computeStampLayout(
       const weight =
         line.kind === 'timestamp' || line.kind === 'brand'
           ? 600
-          : line.kind === 'address'
+          : line.kind === 'address' || line.kind === 'position'
             ? 500
             : 400;
       return {

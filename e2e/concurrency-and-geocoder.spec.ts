@@ -151,6 +151,53 @@ test.describe('Сценарий 2: конкурентность двух око�
     }
   });
 
+  test('съёмка без геоданных при хорошей и низкой точности действует только на выбранный кадр', async ({
+    page, context,
+  }) => {
+    let requests = 0;
+    await context.route('https://api.geoapify.com/**', async (route) => {
+      requests++;
+      await route.fulfill({ json: { results: [{ city: 'Москва' }] } });
+    });
+    const position = { lat: 55.68342, lon: 37.53018, accuracy: 12 };
+    await installSyntheticDevice(page, { initialPosition: position });
+    await page.goto('/');
+    const address = page.getByRole('switch', { name: 'Определять адрес' });
+    const hasKey = await address.isEnabled();
+    if (hasKey) {
+      await address.click();
+      await expect(address).toBeChecked();
+    }
+    await page.getByRole('button', { name: 'Открыть камеру' }).click();
+    await expect(page.getByText('Точность ±12 м')).toBeVisible();
+    await page.getByRole('button', { name: 'Снять без геоданных' }).click();
+    const photos = async () => (await getIdbSnapshot(page)).photos;
+    await expect.poll(photos).toHaveLength(1);
+
+    const shutter = page.getByRole('button', { name: 'Сделать снимок' });
+    await setSyntheticPosition(page, { ...position, accuracy: 85 });
+    await expect(page.getByText('Низкая точность ±85 м')).toBeVisible();
+    await shutter.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await setSyntheticPosition(page, position);
+    await dialog.getByRole('button', { name: 'Сохранить без геоданных' }).click();
+    await expect.poll(photos).toHaveLength(2);
+    for (const photo of await photos()) {
+      expect(photo).toMatchObject({ position: null, addressStatus: 'no-coords', addressText: null });
+      expect(photo.capturedAtEpochMs).toBeGreaterThan(0);
+    }
+    expect(requests).toBe(0);
+
+    await expect(page.getByText('Точность ±12 м')).toBeVisible();
+    await shutter.click();
+    await expect.poll(photos).toHaveLength(3);
+    expect((await photos())[2].position).toMatchObject({
+      latitude: position.lat, longitude: position.lon,
+    });
+    expect(requests).toBe(hasKey ? 1 : 0);
+  });
+
   test('геокодер Geoapify: задержка 1200 мс в двух окнах и отзыв согласия между вкладками (или строгий локальный режим без ключа)', async ({
     page,
     context,

@@ -36,7 +36,7 @@ export const CAPTURE_CONFIG = {
   /** Версия формата черновика */
   DRAFT_FORMAT_VERSION: 1,
   /** Версия формата штампа */
-  STAMP_VERSION: 1,
+  STAMP_VERSION: 2,
   /** Срок владения черновиком в fallback-режиме без Web Locks (мс) */
   LEASE_TTL_MS: 15_000,
   /** Период продления fallback-владения (мс) */

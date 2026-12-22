@@ -1445,6 +1445,12 @@ test.describe('Регрессия 6: мобильная компоновка, в
           `${contextLabel}: кнопка спуска`,
           48,
         );
+        await expectBoxInsideViewport(
+          page.getByRole('button', { name: 'Снять без геоданных' }),
+          vp,
+          `${contextLabel}: съёмка без геоданных`,
+          48,
+        );
 
         const cameraControls = page
           .getByRole('navigation', { name: 'Управление камерой' })

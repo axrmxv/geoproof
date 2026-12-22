@@ -118,7 +118,7 @@ export function drawStampOnContext(
   ctx.save();
   try {
     // Тёмная полупрозрачная подложка
-    ctx.fillStyle = 'rgba(10, 14, 20, 0.72)';
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.94)';
     ctx.fillRect(layout.boxX, layout.boxY, layout.boxWidth, layout.boxHeight);
 
     // Тонкая верхняя граница подложки

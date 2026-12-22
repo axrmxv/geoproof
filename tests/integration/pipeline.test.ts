@@ -222,6 +222,52 @@ describe('CapturePipeline integration', () => {
     expect(pipeline.isBusy()).toBe(false);
   });
 
+  it.each([12, 85])('исключает геоданные до записи черновика при точности ±%i м', async (accuracy) => {
+    const now = new Date('2026-12-31T23:59:59.125Z');
+    const timestamp = captureTimestamp(now);
+    const putDraft = vi.spyOn(db, 'putDraft');
+    const reverseGeocode = vi.fn<typeof reverseGeocodeGeoapify>();
+    const renderPhoto = vi.fn(async (_blob: Blob, _input: StampInput) => ({
+      jpegBlob: new Blob(['jpeg'], { type: 'image/jpeg' }),
+      thumbnailBlob: new Blob(['thumb'], { type: 'image/jpeg' }),
+      width: 1920,
+      height: 1080,
+    }));
+    const pipeline = new CapturePipeline({
+      db, sync, reverseGeocode, renderPhoto,
+      canvasPool: new SingleCanvasPool(createMockCanvas),
+      now: () => now,
+      isOnline: () => true,
+      getApiKey: () => 'synthetic-key',
+      generateId: () => 'without-geo',
+      forceFallbackLease: true,
+    });
+    activePipelines.push(pipeline);
+    pipeline.setAddressEnabled(true, false);
+
+    const position = createValidPosition(now.getTime(), { accuracy });
+    if (accuracy === 12) {
+      expect(await pipeline.captureFromVideo(createReadyVideo(), position, {
+        forceNoCoords: true,
+      })).toBe('accepted');
+    } else {
+      expect(await pipeline.captureFromVideo(createReadyVideo(), position)).toBe('needs-confirmation');
+      now.setTime(now.getTime() + 60_000);
+      await pipeline.confirmPendingCapture('without-coords');
+    }
+
+    await waitForCondition(() => pipeline.getState().lastSavedPhoto !== null);
+    expect(putDraft.mock.calls[0][0]).toMatchObject({
+      timestamp, position: null, positionAgeMs: null, addressMode: 'no-coords',
+    });
+    const stamp = { timestamp, position: null, address: null, addressStatus: 'no-coords' };
+    expect(renderPhoto.mock.calls[0][1]).toEqual(stamp);
+    expect(await db.getPhotoMetadata('without-geo')).toMatchObject({
+      ...stamp, positionAgeMs: null, fileName: timestamp.fileName,
+    });
+    expect(reverseGeocode).not.toHaveBeenCalled();
+  });
+
   it('отменяет запрос Geoapify при отзыве согласия и игнорирует поздний ответ', async () => {
     const fixedDate = new Date('2026-12-21T10:00:00.000Z');
     const geocodeDeferred = createDeferred<GeocoderResult>();

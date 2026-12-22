@@ -99,11 +99,11 @@ export function evaluatePosition(
 
 /**
  * Форматирует координаты (6 знаков после запятой) и округлённую точность в метрах.
- * Пример: '55.683420, 37.530180  ±18 м'.
+ * Пример: 'Широта 55.683420  Долгота 37.530180  ±18 м'.
  */
 export function formatCoordinates(position: GeoPositionSnapshot): string {
   const lat = position.latitude === 0 ? 0 : position.latitude;
   const lon = position.longitude === 0 ? 0 : position.longitude;
   const roundedAccuracy = Math.round(position.accuracy) || 0;
-  return `${lat.toFixed(6)}, ${lon.toFixed(6)}  ±${roundedAccuracy} м`;
+  return `Широта ${lat.toFixed(6)}  Долгота ${lon.toFixed(6)}  ±${roundedAccuracy} м`;
 }
