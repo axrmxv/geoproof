@@ -301,6 +301,86 @@ describe('CameraScreen', () => {
   });
 
   describe('Предпросмотр штампа и переключатель геоданных', () => {
+    it('при молчании браузера показывает ошибку и позволяет заново запросить позицию', async () => {
+      vi.useFakeTimers();
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const { container } = renderCameraScreen({ env: createBaseEnv({ platform: 'android' }) });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const video = container.querySelector('video') as HTMLVideoElement;
+      setVideoMetrics(video, { readyState: 2, videoWidth: 1280, videoHeight: 720 });
+      fireEvent(video, new Event('loadeddata'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText('Истекло ожидание координат')).toBeInTheDocument();
+      expect(screen.getByText(/местоположение на телефоне/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить поиск' }));
+      expect(watchPositionMock).toHaveBeenCalledTimes(2);
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+      act(() => watchPositionMock.mock.calls[1][0]({
+        coords: {latitude: 55, longitude: 37, accuracy: 9}, timestamp: Date.now(),
+      }));
+      expect(screen.getByText('Точность ±9 м')).toBeVisible();
+      expect(screen.queryByText(/местоположение на телефоне/)).toBeNull();
+    });
+
+    it('при запрете в Android подсказывает оба разрешения и останавливает поиск', async () => {
+      vi.useFakeTimers();
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const probe = vi.fn();
+      Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: probe });
+      await act(async () => { renderCameraScreen({ env: createBaseEnv({ platform: 'android' }) }); });
+      const [success, fail] = watchPositionMock.mock.calls[0];
+      act(() => success({coords: {latitude: 55, longitude: 37, accuracy: 9}, timestamp: Date.now()}));
+      act(() => fail({code: 1}));
+      await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+      expect(screen.getByText(/для этого сайта в Chrome.*Android/)).toBeInTheDocument();
+      expect(screen.queryByText(/Широта/)).toBeNull();
+      expect(clearWatchMock).toHaveBeenCalledWith(77);
+      expect(probe).not.toHaveBeenCalled();
+    });
+
+    it('при задержке получает позицию обычной точности и заменяет её точной, не теряя при таймауте', async () => {
+      vi.useFakeTimers();
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const probe = vi.fn();
+      Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: probe });
+      await act(async () => { renderCameraScreen(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(probe.mock.calls[0][2]).toMatchObject({ enableHighAccuracy: false, maximumAge: 0 });
+      act(() => probe.mock.calls[0][0]({
+        coords: {latitude: 55, longitude: 37, accuracy: 85}, timestamp: Date.now(),
+      }));
+      expect(screen.getByText('Низкая точность ±85 м')).toBeVisible();
+      const [success, fail] = watchPositionMock.mock.calls[0];
+      act(() => success({coords: {latitude: 55, longitude: 37, accuracy: 7}, timestamp: Date.now()}));
+      act(() => fail({code: 3}));
+      expect(screen.getByText('Точность ±7 м')).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+      expect(probe).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+      expect(screen.queryByText(/Широта/)).toBeNull();
+    });
+
+    it('игнорирует ответ резервного запроса после точной позиции или отключения геоданных', async () => {
+      vi.useFakeTimers();
+      getUserMediaMock.mockResolvedValue(createMockStream().stream);
+      const probe = vi.fn();
+      Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: probe });
+      await act(async () => { renderCameraScreen(); });
+      const [success, fail] = watchPositionMock.mock.calls[0];
+      act(() => fail({code: 2}));
+      const fix = {coords: {latitude: 55, longitude: 37, accuracy: 8}, timestamp: Date.now()};
+      act(() => success(fix));
+      act(() => probe.mock.calls[0][0]({ ...fix, coords: { ...fix.coords, latitude: 56 } }));
+      expect(screen.getByText('Широта 55.000000')).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+      fireEvent.click(screen.getByRole('switch', { name: 'Геоданные' }));
+      act(() => probe.mock.calls[1][0]({ ...fix, timestamp: Date.now() }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.queryByText(/Широта/)).toBeNull();
+      expect(probe).toHaveBeenCalledTimes(2);
+    });
+
     it('обновляет время, скрывает устаревшие координаты и не отправляет их без согласия на предпросмотр', async () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(2026, 11, 21, 23, 59, 59));

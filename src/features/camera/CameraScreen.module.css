@@ -11,6 +11,12 @@
   overflow: hidden;
 }
 
+.locationHint {
+  color: #e4e9f2;
+  line-height: 1.35;
+  margin-top: 3px;
+}
+
 /* Первый экран */
 .onboardingContainer {
   flex: 1 1 0;

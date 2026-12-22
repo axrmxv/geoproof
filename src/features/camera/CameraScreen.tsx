@@ -11,11 +11,7 @@ import {
   stopMediaStream,
 } from '../../platform/camera';
 import { prepareExport, sharePreparedFiles } from '../../platform/export';
-import {
-  type GeolocationWatchErrorStatus,
-  startPositionWatch,
-  stopPositionWatch,
-} from '../../platform/geolocation';
+import { startPositionWatch } from '../../platform/geolocation';
 import type {
   CameraErrorInfo,
   CameraStatus,
@@ -178,6 +174,21 @@ function getGeoStatusView(liveGeo: LiveGeoState): {
   }
 }
 
+function geoHelp(status: LiveGeoState['status'], env: EnvironmentInfo): string | null {
+  if (status === 'denied') {
+    if (env.platform === 'android') {
+      return 'Разрешите геоданные для этого сайта в Chrome и для Chrome в настройках Android.';
+    }
+    return getPermissionRecoveryHint(env);
+  }
+  if (status === 'timeout' || status === 'unavailable') {
+    return env.platform === 'android'
+      ? 'Проверьте, включено ли местоположение на телефоне и разрешён ли доступ для Chrome.'
+      : 'Проверьте, включена ли геолокация на устройстве. У окна или на улице сигнал может быть лучше.';
+  }
+  return null;
+}
+
 function getNoPositionReasonText(status: PositionEvaluationStatus): string {
   switch (status) {
     case 'stale':
@@ -235,7 +246,7 @@ export function CameraScreen({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shutterButtonRef = useRef<HTMLButtonElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const watchIdRef = useRef<number | null>(null);
+  const stopWatchRef = useRef<(() => void) | null>(null);
   const sessionIdRef = useRef(0);
   const unmountedRef = useRef(false);
   const wasActiveBeforeHideRef = useRef(false);
@@ -278,10 +289,8 @@ export function CameraScreen({
 
   const stopGeolocation = useCallback(() => {
     watchGeneration.current += 1;
-    if (watchIdRef.current !== null) {
-      stopPositionWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
+    stopWatchRef.current?.();
+    stopWatchRef.current = null;
     setLiveGeo(INITIAL_GEO_STATE);
   }, []);
 
@@ -302,7 +311,7 @@ export function CameraScreen({
       ageMs: null,
     });
 
-    const id = startPositionWatch(
+    const stop = startPositionWatch(
       (snapshot: GeoPositionSnapshot) => {
         if (!isCurrent()) {
           return;
@@ -311,7 +320,7 @@ export function CameraScreen({
           computeLiveGeoFromSnapshot(snapshot, Date.now(), prev),
         );
       },
-      (errStatus: GeolocationWatchErrorStatus, code?: number) => {
+      (errStatus, code) => {
         if (!isCurrent()) {
           return;
         }
@@ -325,9 +334,9 @@ export function CameraScreen({
     );
 
     if (isCurrent()) {
-      watchIdRef.current = id;
-    } else if (id !== null) {
-      stopPositionWatch(id);
+      stopWatchRef.current = stop;
+    } else {
+      stop();
     }
   }, [stopGeolocation]);
 
@@ -1117,6 +1126,7 @@ export function CameraScreen({
           ? styles.statusBadgeError
           : '';
 
+  const locationHint = geoEnabled ? geoHelp(liveGeo.status, env) : null;
   const canRetryGeolocation = geoEnabled && !livePosition &&
     liveGeo.status !== 'searching' && liveGeo.status !== 'idle';
 
@@ -1189,6 +1199,7 @@ export function CameraScreen({
                   <span>{geoView.label}</span>
                 </div>
               )}
+              {locationHint && <span role="status" className={styles.locationHint}>{locationHint}</span>}
             </div>
             <label className={styles.geoSwitch}>
               <input
@@ -1496,7 +1507,7 @@ export function CameraScreen({
                   Свежие координаты недоступны
                 </h2>
                 <p className={styles.modalText}>
-                  {getNoPositionReasonText(pending.evaluation.status)}
+                  {getNoPositionReasonText(pending.evaluation.status)} {locationHint}
                 </p>
                 <div className={styles.sheetActions}>
                   <button

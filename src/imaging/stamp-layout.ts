@@ -302,18 +302,18 @@ function buildLayoutCandidate(
 
   const timestampFontSize = Math.max(9, Math.round(shortSide * 0.04 * scaleFactor));
   const bodyFontSize = Math.max(8, Math.round(shortSide * 0.035 * scaleFactor));
-  const metaFontSize = Math.max(7, Math.round(shortSide * 0.02 * scaleFactor));
+  const metaFontSize = Math.max(7, Math.round(shortSide * 0.022 * scaleFactor));
 
   const timestampLineHeight = Math.max(timestampFontSize + 2, Math.round(timestampFontSize * 1.28));
   const bodyLineHeight = Math.max(bodyFontSize + 2, Math.round(bodyFontSize * 1.28));
   const metaLineHeight = Math.max(metaFontSize + 2, Math.round(metaFontSize * 1.25));
   const lineGap = Math.max(1, Math.round(shortSide * 0.005 * scaleFactor));
 
-  const timestampFont = `bold ${timestampFontSize}px Georgia, serif`;
-  const addressFont = makeFont(500, bodyFontSize);
-  const positionFont = makeFont(500, bodyFontSize);
+  const timestampFont = makeFont(600, timestampFontSize);
+  const addressFont = makeFont(400, bodyFontSize);
+  const positionFont = makeFont(400, bodyFontSize);
   const attributionFont = makeFont(400, metaFontSize);
-  const brandFont = makeFont(600, metaFontSize);
+  const brandFont = makeFont(500, metaFontSize);
 
   const rawLines: Array<{
     kind: StampLineKind;
@@ -409,7 +409,8 @@ function buildLayoutCandidate(
     });
   }
 
-  // 4. Компактная подпись источников — строго только при фактически полученном адресе
+  // 4. Короткую подпись источника объединяем с брендом. Длинную оставляем отдельно.
+  let footer = APP_NAME;
   if (
     hasPosition &&
     input.addressStatus === 'resolved' &&
@@ -417,7 +418,10 @@ function buildLayoutCandidate(
     resolvedAddressRendered
   ) {
     const rawAttribution = input.address.attributionText.trim();
-    if (rawAttribution.length > 0) {
+    const combined = `${APP_NAME}  ·  ${rawAttribution}`;
+    if (rawAttribution && measureText(combined, brandFont) <= maxTextWidth) {
+      footer = combined;
+    } else if (rawAttribution) {
       const fittedAttribution = truncateTextWithEllipsis(
         rawAttribution,
         maxTextWidth,
@@ -437,7 +441,7 @@ function buildLayoutCandidate(
   // 5. Подпись бренда GeoProof (всегда внизу)
   rawLines.push({
     kind: 'brand',
-    text: APP_NAME,
+    text: footer,
     font: brandFont,
     fontSize: metaFontSize,
     lineHeight: metaLineHeight,
@@ -546,12 +550,7 @@ export function computeStampLayout(
         scaledFontSize + 1,
         Math.floor(line.lineHeight * ratio),
       );
-      const weight =
-        line.kind === 'timestamp' || line.kind === 'brand'
-          ? 600
-          : line.kind === 'address' || line.kind === 'position'
-            ? 500
-            : 400;
+      const weight = line.kind === 'timestamp' ? 600 : line.kind === 'brand' ? 500 : 400;
       const y = cursor;
       cursor += scaledLineHeight;
       return {

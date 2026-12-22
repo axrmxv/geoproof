@@ -7,6 +7,7 @@ import {
   releaseDraftWebLock,
   seedInterruptedDraft,
   setSyntheticPosition,
+  triggerSyntheticGeoError,
 } from './helpers/synthetic-device';
 
 function addressResponse(house = '12') {
@@ -406,6 +407,43 @@ test.describe('Сценарий 2: конкурентность двух око�
     await expect.poll(photos).toHaveLength(3);
     expect((await photos())[2]).toMatchObject({ addressText: null, position: null });
     expect(calls).toEqual([true, true]);
+  });
+
+  test('Android Chrome: резервная позиция, отзыв разрешения и повторный поиск в камере', async ({ page }) => {
+    await installSyntheticDevice(page, { initialPosition: null });
+    let requests = 0;
+    await page.route('**/geocoder/address*', route => {
+      requests++;
+      return route.abort();
+    });
+    await page.goto('/');
+    // Наблюдение не даёт результатов, но разовый запрос обычной точности работает.
+    await page.evaluate(() => {
+      const geo = (globalThis as unknown as { navigator: { geolocation: object } }).navigator.geolocation;
+      Object.defineProperty(geo, 'getCurrentPosition', {
+        value: (success: (fix: unknown) => void, _error: unknown, options: { enableHighAccuracy: boolean }) => {
+          if (!options.enableHighAccuracy) success({
+            coords: { latitude: 55.68, longitude: 37.53, accuracy: 85 }, timestamp: Date.now(),
+          });
+        },
+      });
+    });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Открыть камеру').click();
+    await expect(page.getByText('Ищем координаты')).toBeVisible();
+    await expect(page.getByText('Низкая точность ±85 м')).toBeVisible();
+    await button('Сделать снимок').click();
+    await button('Подождать').click();
+    await setSyntheticPosition(page, { lat: 55.681, lon: 37.531, accuracy: 7 });
+    await expect(page.getByText('Точность ±7 м')).toBeVisible();
+    await triggerSyntheticGeoError(page, 1);
+    await expect(page.getByText('Доступ к геолокации запрещён')).toBeVisible();
+    await expect(page.getByText(/Широта/)).toHaveCount(0);
+    await button('Повторить поиск').click();
+    await expect(page.getByText('Точность ±7 м')).toBeVisible();
+    await button('Сделать снимок').click();
+    await expect.poll(async () => (await getIdbSnapshot(page)).photos[0]?.position?.accuracy).toBe(7);
+    expect(requests).toBe(0);
   });
 
   test('мобильные ориентации (портрет 390×844 и ландшафт 844×390) и сенсорные цели >= 48 CSS px', async ({

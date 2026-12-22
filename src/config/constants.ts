@@ -11,6 +11,9 @@ export const CAPTURE_CONFIG = {
   MAX_GOOD_ACCURACY_M: 50,
   /** Таймаут watchPosition (мс) */
   WATCH_TIMEOUT_MS: 10_000,
+  /** Резервный поиск при молчании watchPosition и обновление перед истечением позиции. */
+  POSITION_PROBE_DELAY_MS: 4_000,
+  POSITION_REFRESH_LEAD_MS: 5_000,
   /** Ограничение длинной стороны итогового и чернового изображения (px) */
   MAX_LONG_SIDE_PX: 2560,
   /** Качество итогового JPEG со штампом */

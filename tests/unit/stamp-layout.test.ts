@@ -3,6 +3,7 @@ import { captureTimestamp } from '../../src/capture/time';
 import { APP_NAME, ATTRIBUTION, CAPTURE_CONFIG } from '../../src/config/constants';
 import {
   computeStampLayout,
+  STAMP_FONT_FAMILY,
   truncateAddressToLines,
 } from '../../src/imaging/stamp-layout';
 import type { AddressInfo, GeoPositionSnapshot, StampInput } from '../../src/types/geoproof';
@@ -140,13 +141,27 @@ describe('stamp-layout module', () => {
         'timestamp',
         'address',
         'position',
-        'attribution',
         'brand',
       ]);
       expect(layout.lines[1].text).toBe('≈ Москва, ул. Строителей, 12');
       expect(layout.lines[2].text).toBe('Широта 55.683420  Долгота 37.530180  ±18 м');
-      expect(layout.lines[3].text).toBe(ATTRIBUTION.BASE_STAMP_TEXT);
-      expect(layout.lines[4].text).toBe(APP_NAME);
+      expect(layout.lines[3].text).toBe(`${APP_NAME}  ·  ${ATTRIBUTION.BASE_STAMP_TEXT}`);
+    });
+
+    it('использует единый шрифт без засечек и одну строку для GeoProof и DaData', () => {
+      const layout = computeStampLayout(720, 1280, {
+        timestamp: createSampleTimestamp(), position: samplePosition,
+        addressStatus: 'resolved', address: { ...sampleAddress, attributionText: 'DaData' },
+      }, measureText);
+      expect(layout.lines.map(line => line.kind)).toEqual(['timestamp', 'address', 'position', 'brand']);
+      for (const line of layout.lines) {
+        expect(line.font.endsWith(STAMP_FONT_FAMILY)).toBe(true);
+        expect(line.font).not.toContain('Georgia');
+      }
+      expect(layout.lines[0].font).toMatch(/^600 /);
+      expect(layout.lines[0].fontSize).toBeGreaterThan(layout.lines[1].fontSize);
+      expect(layout.lines[1].font).toEqual(layout.lines[2].font);
+      expect(layout.lines[3].text).toBe('GeoProof  ·  DaData');
     });
   });
 
